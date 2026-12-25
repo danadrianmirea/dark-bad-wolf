@@ -1016,6 +1016,16 @@ main(int argc, char *argv[])
 	window->new_tab = gtk_button_new_from_icon_name("tab-new-symbolic", GTK_ICON_SIZE_SMALL_TOOLBAR);
 	window->content_manager = webkit_user_content_manager_new();
 
+	static const char cookie_script[] = {
+#include "cookies.inc"
+	    , 0
+	};
+	WebKitUserScript *consent = webkit_user_script_new_for_world(
+	    cookie_script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+	    "cookie-consent", NULL, NULL);
+	webkit_user_content_manager_add_script(window->content_manager, consent);
+	webkit_user_script_unref(consent);
+
 	gchar *contentFilterPath =
 	    g_build_filename(g_get_user_config_dir(), g_get_prgname(), "content-filters.json", NULL);
 	if (!g_file_test(contentFilterPath, G_FILE_TEST_EXISTS))
