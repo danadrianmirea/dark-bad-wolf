@@ -60,8 +60,6 @@ static void web_contextCb_download_started(WebKitWebContext *web_context,
                                            WebKitDownload *download,
                                            gpointer user_data);
 static gboolean locationCb_activate(GtkEntry *location, gpointer user_data);
-static gboolean javascriptCb_toggled(GtkButton *javascript, gpointer user_data);
-static gboolean auto_load_imagesCb_toggled(GtkButton *auto_load_images, gpointer user_data);
 static void backCb_clicked(GtkButton *back, gpointer user_data);
 static void forwardCb_clicked(GtkButton *forward, gpointer user_data);
 static void printCb_clicked(GtkButton *forward, gpointer user_data);
@@ -476,36 +474,6 @@ locationCb_activate(GtkEntry *location, gpointer user_data)
 	return TRUE;
 }
 
-static gboolean
-javascriptCb_toggled(GtkButton *javascript, gpointer user_data)
-{
-	struct Client *browser = (struct Client *)user_data;
-
-	WebKitSettings *settings = webkit_web_view_get_settings(browser->webView);
-
-	webkit_settings_set_enable_javascript_markup(
-	    settings, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(javascript)));
-
-	webkit_web_view_set_settings(browser->webView, settings);
-
-	return TRUE;
-}
-
-static gboolean
-auto_load_imagesCb_toggled(GtkButton *auto_load_images, gpointer user_data)
-{
-	struct Client *browser = (struct Client *)user_data;
-
-	WebKitSettings *settings = webkit_web_view_get_settings(browser->webView);
-
-	webkit_settings_set_auto_load_images(
-	    settings, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(auto_load_images)));
-
-	webkit_web_view_set_settings(browser->webView, settings);
-
-	return TRUE;
-}
-
 static void
 backCb_clicked(GtkButton *back, gpointer user_data)
 {
@@ -619,18 +587,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	browser->forward = gtk_button_new_from_icon_name("go-next-symbolic", GTK_ICON_SIZE_SMALL_TOOLBAR);
 	gtk_widget_set_name(browser->forward, "browser__forward");
 
-	GtkWidget *toolbar_separator = gtk_separator_new(GTK_ORIENTATION_VERTICAL);
-
-	browser->javascript = gtk_toggle_button_new_with_mnemonic(_("_JS"));
-	gtk_widget_set_name(browser->javascript, "browser__javascript");
-	gtk_widget_set_tooltip_text(browser->javascript, "JavaScript is always enabled");
-	gtk_button_set_relief(GTK_BUTTON(browser->javascript), GTK_RELIEF_NONE);
-
-	browser->auto_load_images = gtk_toggle_button_new_with_mnemonic(_("_IMG"));
-	gtk_widget_set_name(browser->auto_load_images, "browser__load_images");
-	gtk_widget_set_tooltip_text(browser->auto_load_images, _("Toggle loading images automatically"));
-	gtk_button_set_relief(GTK_BUTTON(browser->auto_load_images), GTK_RELIEF_NONE);
-
 	browser->location = gtk_entry_new();
 	gtk_widget_set_name(browser->location, "browser__location");
 
@@ -680,12 +636,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 
 	WebKitSettings *settings = webkit_settings_new_with_settings(BADWOLF_WEBKIT_SETTINGS);
 
-	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser->javascript),
-	                             webkit_settings_get_enable_javascript_markup(settings));
-	gtk_widget_set_sensitive(browser->javascript, FALSE);
-	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser->auto_load_images),
-	                             webkit_settings_get_auto_load_images(settings));
-
 	browser->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
 	                                                "web-context",
 	                                                web_context,
@@ -707,21 +657,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	    GTK_BOX(browser->toolbar), GTK_WIDGET(browser->back), FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
 	gtk_box_pack_start(GTK_BOX(browser->toolbar),
 	                   GTK_WIDGET(browser->forward),
-	                   FALSE,
-	                   FALSE,
-	                   BADWOLF_TOOLBAR_PADDING);
-	gtk_box_pack_start(GTK_BOX(browser->toolbar),
-	                   toolbar_separator,
-	                   FALSE,
-	                   FALSE,
-	                   BADWOLF_TOOLBAR_SEPARATOR_PADDING);
-	gtk_box_pack_start(GTK_BOX(browser->toolbar),
-	                   GTK_WIDGET(browser->javascript),
-	                   FALSE,
-	                   FALSE,
-	                   BADWOLF_TOOLBAR_PADDING);
-	gtk_box_pack_start(GTK_BOX(browser->toolbar),
-	                   GTK_WIDGET(browser->auto_load_images),
 	                   FALSE,
 	                   FALSE,
 	                   BADWOLF_TOOLBAR_PADDING);
@@ -791,27 +726,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	    browser->forward, "button-press-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
 	g_signal_connect(
 	    browser->forward, "button-release-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
-
-	/* signals for javacript toggle widget */
-	g_signal_connect(browser->javascript, "toggled", G_CALLBACK(javascriptCb_toggled), browser);
-	/* prevents GtkNotebook from spawning it's context-menu */
-	g_signal_connect(
-	    browser->javascript, "button-press-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
-	g_signal_connect(
-	    browser->javascript, "button-release-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
-
-	/* signals for auto_load_images toggle widget */
-	g_signal_connect(
-	    browser->auto_load_images, "toggled", G_CALLBACK(auto_load_imagesCb_toggled), browser);
-	/* prevents GtkNotebook from spawning it's context-menu */
-	g_signal_connect(browser->auto_load_images,
-	                 "button-press-event",
-	                 G_CALLBACK(widgetCb_drop_button3_event),
-	                 NULL);
-	g_signal_connect(browser->auto_load_images,
-	                 "button-release-event",
-	                 G_CALLBACK(widgetCb_drop_button3_event),
-	                 NULL);
 
 	/* signals for location entry widget */
 	g_signal_connect(browser->location, "activate", G_CALLBACK(locationCb_activate), browser);

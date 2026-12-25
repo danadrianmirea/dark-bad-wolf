@@ -26,8 +26,6 @@ struct Client
 	GtkWidget *toolbar;
 	GtkWidget *back;
 	GtkWidget *forward;
-	GtkWidget *javascript;
-	GtkWidget *auto_load_images;
 	GtkWidget *location;
 
 	uint64_t context_id;
