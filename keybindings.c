@@ -1,4 +1,4 @@
-// BadWolf: Minimalist and privacy-oriented WebKitGTK+ browser
+
 // Copyright © 2019-2021 Badwolf Authors <https://hacktivis.me/projects/badwolf>
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -27,7 +27,7 @@ badwolf_about_dialog(struct Window *window)
 	GtkWindow *main_window = GTK_WINDOW(window->main_window);
 	GtkWidget *about_dialog = gtk_about_dialog_new();
 
-	gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(about_dialog), "DarkGo Badolf");
+	gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(about_dialog), "Dark Badwolf");
 	g_autofree char *comments = NULL;
 
 	comments = g_strdup_printf(_("A lightweight, privacy-focused browser based on Badwolf and WebKitGTK.\n\n"
