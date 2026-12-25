@@ -26,6 +26,7 @@ static gboolean filters_pending = TRUE;
 static gchar *web_extensions_directory;
 static uint64_t context_id_counter = 0;
 GtkTreeModel *bookmarks_completion_model;
+static GtkTreeModel *address_completion_model;
 
 static gboolean WebViewCb_close(WebKitWebView *webView, gpointer user_data);
 static gboolean WebViewCb_web_process_terminated(WebKitWebView *webView,
@@ -692,13 +693,13 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	gtk_label_set_single_line_mode(GTK_LABEL(browser->statuslabel), TRUE);
 	gtk_label_set_ellipsize(GTK_LABEL(browser->statuslabel), BADWOLF_STATUSLABEL_ELLIPSIZE);
 
-	if(bookmarks_completion_model != NULL)
+	if(address_completion_model != NULL)
 	{
 		GtkEntryCompletion *location_completion = gtk_entry_completion_new();
-		GtkTreeModel *location_completion_model = bookmarks_completion_model;
 
-		bookmarks_completion_setup(location_completion, location_completion_model);
+		bookmarks_completion_setup(location_completion, address_completion_model);
 		gtk_entry_set_completion(GTK_ENTRY(browser->location), location_completion);
+		g_object_unref(location_completion);
 	}
 
 	gtk_entry_set_text(GTK_ENTRY(browser->location), target_url);
@@ -875,51 +876,238 @@ populate_bookmarks(GtkWidget *menu, gpointer data)
 	} while(gtk_tree_model_iter_next(model, &iter));
 }
 
-static void
-populate_bookmark_toolbar(GtkToolbar *toolbar)
+struct BookmarkBar
 {
-	struct Window *window = g_object_get_data(G_OBJECT(toolbar), "browser-window");
-	GList *items = gtk_container_get_children(GTK_CONTAINER(toolbar));
-	g_list_free_full(items, (GDestroyNotify)gtk_widget_destroy);
+	struct Window *window;
+	GtkWidget *bar;
+	GtkWidget *buttons;
+	GtkWidget *overflow;
+	GtkWidget *popover;
+	GtkWidget *search;
+	GtkTreeView *list;
+	GtkTreeModelFilter *filter;
+	gchar *query;
+	int width;
+	int visible;
+};
 
-	GtkTreeModel *model = bookmarks_completion_model;
-	GtkTreeIter row;
-	gboolean valid = gtk_tree_model_get_iter_first(model, &row);
-	gtk_widget_set_visible(GTK_WIDGET(toolbar), valid);
-	for(; valid; valid = gtk_tree_model_iter_next(model, &row))
+#define BOOKMARK_BUTTON_WIDTH 140
+
+static gboolean
+bookmark_matches(GtkTreeModel *model, GtkTreeIter *row, gpointer data)
+{
+	struct BookmarkBar *bar = data;
+	if(!bar->query || !*bar->query)
 	{
+		int total = gtk_tree_model_iter_n_children(model, NULL);
+		if(bar->visible >= total) return TRUE;
+		GtkTreePath *path = gtk_tree_model_get_path(model, row);
+		gboolean overflow = gtk_tree_path_get_indices(path)[0] >= bar->visible;
+		gtk_tree_path_free(path);
+		return overflow;
+	}
+
+	g_autofree gchar *url = NULL;
+	g_autofree gchar *title = NULL;
+	gtk_tree_model_get(model, row, 0, &url, 1, &title, -1);
+	g_autofree gchar *folded_url = g_utf8_casefold(url ? url : "", -1);
+	g_autofree gchar *folded_title = g_utf8_casefold(title ? title : "", -1);
+	return strstr(folded_title, bar->query) || strstr(folded_url, bar->query);
+}
+
+static void
+populate_bookmark_toolbar(struct BookmarkBar *bar)
+{
+	GList *items = gtk_container_get_children(GTK_CONTAINER(bar->buttons));
+	g_list_free_full(items, (GDestroyNotify)gtk_widget_destroy);
+	GtkTreeModel *model = bookmarks_completion_model;
+	int total = gtk_tree_model_iter_n_children(model, NULL);
+	bar->visible = MIN(total, MAX(0, bar->width / BOOKMARK_BUTTON_WIDTH));
+	gtk_widget_set_visible(bar->bar, total > 0);
+	gtk_widget_set_tooltip_text(bar->overflow,
+	    bar->visible < total ? _("More bookmarks") : _("Browse bookmarks"));
+
+	GtkTreeIter row;
+	for(int i = 0; i < bar->visible; i++)
+	{
+		gtk_tree_model_iter_nth_child(model, &row, NULL, i);
 		gchar *uri = NULL;
 		g_autofree gchar *title = NULL;
 		gtk_tree_model_get(model, &row, 0, &uri, 1, &title, -1);
-		const gchar *name = title && *title ? title : uri;
-		GtkToolItem *button = gtk_tool_button_new(NULL, name);
-		GtkWidget *label = gtk_label_new(name);
+		GtkWidget *button = gtk_button_new();
+		GtkWidget *label = gtk_label_new(title && *title ? title : uri);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
-		gtk_label_set_max_width_chars(GTK_LABEL(label), 24);
-		gtk_tool_button_set_label_widget(GTK_TOOL_BUTTON(button), label);
-		gtk_widget_set_tooltip_text(GTK_WIDGET(button), uri);
+		gtk_label_set_xalign(GTK_LABEL(label), 0);
+		gtk_widget_set_size_request(button, BOOKMARK_BUTTON_WIDTH, -1);
+		gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
+		gtk_container_add(GTK_CONTAINER(button), label);
+		gtk_widget_set_tooltip_text(button, uri);
 		g_object_set_data_full(G_OBJECT(button), "uri", uri, g_free);
-		g_signal_connect(button, "clicked", G_CALLBACK(open_bookmark), window);
-		gtk_toolbar_insert(toolbar, button, -1);
-		gtk_widget_show_all(GTK_WIDGET(button));
+		g_signal_connect(button, "clicked", G_CALLBACK(open_bookmark), bar->window);
+		gtk_box_pack_start(GTK_BOX(bar->buttons), button, FALSE, FALSE, 0);
+		gtk_widget_show_all(button);
 	}
+	gtk_tree_model_filter_refilter(bar->filter);
+}
+
+static void
+bookmark_bar_resize(GtkWidget *widget, GtkAllocation *allocation, gpointer data)
+{
+	(void)widget;
+	struct BookmarkBar *bar = data;
+	int old_slots = bar->width / BOOKMARK_BUTTON_WIDTH;
+	bar->width = allocation->width;
+	if(old_slots != bar->width / BOOKMARK_BUTTON_WIDTH) populate_bookmark_toolbar(bar);
+}
+
+static void
+bookmark_toolbar_changed(GtkWidget *widget)
+{
+	populate_bookmark_toolbar(g_object_get_data(G_OBJECT(widget), "bookmark-bar"));
+}
+
+static void
+search_bookmarks(GtkEntry *entry, gpointer data)
+{
+	struct BookmarkBar *bar = data;
+	g_free(bar->query);
+	bar->query = g_utf8_casefold(gtk_entry_get_text(entry), -1);
+	gtk_tree_model_filter_refilter(bar->filter);
+}
+
+static void
+open_bookmark_row(struct BookmarkBar *bar, GtkTreePath *path)
+{
+	GtkTreeIter row;
+	GtkTreeModel *model = GTK_TREE_MODEL(bar->filter);
+	if(!gtk_tree_model_get_iter(model, &row, path)) return;
+	g_autofree gchar *url = NULL;
+	gtk_tree_model_get(model, &row, 0, &url, -1);
+	gtk_popover_popdown(GTK_POPOVER(bar->popover));
+	badwolf_new_tab(GTK_NOTEBOOK(bar->window->notebook), new_browser(bar->window, url, NULL), TRUE);
+}
+
+static void
+activate_bookmark_row(GtkTreeView *view, GtkTreePath *path, GtkTreeViewColumn *column, gpointer data)
+{
+	(void)view;
+	(void)column;
+	open_bookmark_row(data, path);
+}
+
+static void
+activate_bookmark_search(GtkEntry *entry, gpointer data)
+{
+	(void)entry;
+	struct BookmarkBar *bar = data;
+	GtkTreeSelection *selection = gtk_tree_view_get_selection(bar->list);
+	GtkTreeModel *model = GTK_TREE_MODEL(bar->filter);
+	GtkTreeIter row;
+	if(!gtk_tree_selection_get_selected(selection, NULL, &row) &&
+	   !gtk_tree_model_get_iter_first(model, &row)) return;
+	GtkTreePath *path = gtk_tree_model_get_path(model, &row);
+	open_bookmark_row(bar, path);
+	gtk_tree_path_free(path);
+}
+
+static void
+show_bookmark_overflow(GtkMenuButton *button, gpointer data)
+{
+	struct BookmarkBar *bar = data;
+	if(!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(button))) return;
+	gtk_entry_set_text(GTK_ENTRY(bar->search), "");
+	gtk_tree_selection_unselect_all(gtk_tree_view_get_selection(bar->list));
+	GtkAdjustment *scroll = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(bar->list));
+	gtk_adjustment_set_value(scroll, gtk_adjustment_get_lower(scroll));
+	gtk_widget_grab_focus(bar->search);
+}
+
+static void
+bookmark_bar_free(gpointer data)
+{
+	struct BookmarkBar *bar = data;
+	g_free(bar->query);
+	g_free(bar);
+}
+
+static void
+bookmark_popup_label(GtkTreeViewColumn *column, GtkCellRenderer *renderer,
+                     GtkTreeModel *model, GtkTreeIter *row, gpointer data)
+{
+	(void)column;
+	(void)data;
+	g_autofree gchar *url = NULL;
+	g_autofree gchar *title = NULL;
+	gtk_tree_model_get(model, row, 0, &url, 1, &title, -1);
+	g_object_set(renderer, "text", title && *title ? title : url, NULL);
 }
 
 static GtkWidget *
 bookmark_toolbar(struct Window *window)
 {
-	GtkWidget *bar = gtk_toolbar_new();
-	gtk_widget_set_name(bar, "browser__bookmarks_toolbar");
-	gtk_widget_set_no_show_all(bar, TRUE);
-	gtk_toolbar_set_style(GTK_TOOLBAR(bar), GTK_TOOLBAR_TEXT);
-	gtk_toolbar_set_show_arrow(GTK_TOOLBAR(bar), TRUE);
-	g_object_set_data(G_OBJECT(bar), "browser-window", window);
+	struct BookmarkBar *bar = g_new0(struct BookmarkBar, 1);
+	bar->window = window;
+	bar->bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	gtk_widget_set_name(bar->bar, "browser__bookmarks_toolbar");
+	gtk_widget_set_no_show_all(bar->bar, TRUE);
+	g_object_set_data_full(G_OBJECT(bar->bar), "bookmark-bar", bar, bookmark_bar_free);
+
+	GtkWidget *viewport = gtk_scrolled_window_new(NULL, NULL);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+	bar->buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_container_add(GTK_CONTAINER(viewport), bar->buttons);
+	gtk_box_pack_start(GTK_BOX(bar->bar), viewport, TRUE, TRUE, 0);
+	bar->overflow = gtk_menu_button_new();
+	gtk_button_set_image(GTK_BUTTON(bar->overflow),
+	    gtk_image_new_from_icon_name("view-more-symbolic", GTK_ICON_SIZE_BUTTON));
+	gtk_box_pack_end(GTK_BOX(bar->bar), bar->overflow, FALSE, FALSE, 0);
+	bar->popover = gtk_popover_new(bar->overflow);
+	gtk_popover_set_position(GTK_POPOVER(bar->popover), GTK_POS_BOTTOM);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(bar->overflow), bar->popover);
+
+	GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	gtk_container_set_border_width(GTK_CONTAINER(panel), 8);
+	gtk_container_add(GTK_CONTAINER(bar->popover), panel);
+	bar->search = gtk_search_entry_new();
+	gtk_entry_set_placeholder_text(GTK_ENTRY(bar->search), _("Search bookmarks"));
+	gtk_box_pack_start(GTK_BOX(panel), bar->search, FALSE, FALSE, 0);
+	GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 300);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 300);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+	gtk_box_pack_start(GTK_BOX(panel), scroll, TRUE, TRUE, 0);
+
+	bar->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(bookmarks_completion_model, NULL));
+	gtk_tree_model_filter_set_visible_func(bar->filter, bookmark_matches, bar, NULL);
+	bar->list = GTK_TREE_VIEW(gtk_tree_view_new_with_model(GTK_TREE_MODEL(bar->filter)));
+	g_object_unref(bar->filter);
+	gtk_tree_view_set_headers_visible(bar->list, FALSE);
+	gtk_tree_view_set_tooltip_column(bar->list, 0);
+	gtk_tree_view_set_activate_on_single_click(bar->list, TRUE);
+	GtkCellRenderer *text = gtk_cell_renderer_text_new();
+	g_object_set(text, "ellipsize", PANGO_ELLIPSIZE_END, "ypad", 4, NULL);
+	GtkTreeViewColumn *column = gtk_tree_view_column_new();
+	gtk_tree_view_column_pack_start(column, text, TRUE);
+	gtk_tree_view_column_set_expand(column, TRUE);
+	gtk_tree_view_column_set_cell_data_func(column, text, bookmark_popup_label, NULL, NULL);
+	gtk_tree_view_append_column(bar->list, column);
+	gtk_container_add(GTK_CONTAINER(scroll), GTK_WIDGET(bar->list));
+
+	g_signal_connect(viewport, "size-allocate", G_CALLBACK(bookmark_bar_resize), bar);
+	g_signal_connect(bar->overflow, "toggled", G_CALLBACK(show_bookmark_overflow), bar);
+	g_signal_connect(bar->search, "changed", G_CALLBACK(search_bookmarks), bar);
+	g_signal_connect(bar->search, "activate", G_CALLBACK(activate_bookmark_search), bar);
+	g_signal_connect(bar->list, "row-activated", G_CALLBACK(activate_bookmark_row), bar);
 	g_signal_connect_object(bookmarks_completion_model, "row-inserted",
-	                        G_CALLBACK(populate_bookmark_toolbar), bar, G_CONNECT_SWAPPED);
+	                        G_CALLBACK(bookmark_toolbar_changed), bar->bar, G_CONNECT_SWAPPED);
 	g_signal_connect_object(bookmarks_completion_model, "row-changed",
-	                        G_CALLBACK(populate_bookmark_toolbar), bar, G_CONNECT_SWAPPED);
-	populate_bookmark_toolbar(GTK_TOOLBAR(bar));
-	return bar;
+	                        G_CALLBACK(bookmark_toolbar_changed), bar->bar, G_CONNECT_SWAPPED);
+	gtk_widget_show_all(panel);
+	gtk_widget_show_all(viewport);
+	gtk_widget_show_all(bar->overflow);
+	populate_bookmark_toolbar(bar);
+	return bar->bar;
 }
 
 static void
@@ -1105,6 +1293,7 @@ main(int argc, char *argv[])
 	fprintf(stderr, _("webkit-web-extension directory set to: %s\n"), web_extensions_directory);
 
 	bookmarks_completion_model = bookmarks_completion_init();
+	address_completion_model = bookmarks_address_suggestions_init(bookmarks_completion_model);
 
 	window->main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	window->notebook    = gtk_notebook_new();
@@ -1207,6 +1396,7 @@ main(int argc, char *argv[])
 
 	gtk_main();
 
+	bookmarks_address_suggestions_clear();
 	g_object_unref(bookmarks_completion_model);
 
 #if 0

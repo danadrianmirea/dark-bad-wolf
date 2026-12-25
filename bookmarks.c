@@ -17,18 +17,9 @@ location_completion_matches(GtkEntryCompletion *completion,
                             gpointer user_data)
 {
 	(void)user_data;
-	gchar *buffer;
-	gchar *pattern;
-	gboolean result;
-
-	pattern = g_strdup_printf("*%s*", key);
-
-	gtk_tree_model_get(gtk_entry_completion_get_model(completion), iter, 0, &buffer, -1);
-	result = g_pattern_match_simple(pattern, buffer);
-
-	g_free(buffer);
-	g_free(pattern);
-	return result;
+	g_autofree gchar *searchable = NULL;
+	gtk_tree_model_get(gtk_entry_completion_get_model(completion), iter, 1, &searchable, -1);
+	return searchable && strstr(searchable, key) != NULL;
 }
 
 void
@@ -484,6 +475,106 @@ read_history(const gchar *path, gchar **content, GError **error)
 	return TRUE;
 }
 
+/* Keep suggestions separate from the model used by the bookmark menus and editor. */
+static GtkListStore *address_suggestions;
+static GtkTreeModel *suggestion_bookmarks;
+static guint suggestion_refresh;
+
+static void
+add_address_suggestion(const gchar *url, const gchar *title, gboolean first)
+{
+	g_autofree gchar *text = g_strconcat(url, " ", title ? title : "", NULL);
+	g_autofree gchar *normalized = g_utf8_normalize(text, -1, G_NORMALIZE_ALL);
+	if(!normalized) return;
+	g_autofree gchar *folded = g_utf8_casefold(normalized, -1);
+	gtk_list_store_insert_with_values(address_suggestions, NULL, first ? 0 : -1,
+	                                  0, url, 1, folded, -1);
+}
+
+static gboolean
+refresh_address_suggestions(gpointer unused)
+{
+	(void)unused;
+	suggestion_refresh = 0;
+	gtk_list_store_clear(address_suggestions);
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree gchar *path = history_path();
+	g_autofree gchar *content = NULL;
+	if(g_file_get_contents(path, &content, NULL, NULL))
+	{
+		g_auto(GStrv) lines = g_strsplit(content, "\n", -1);
+		for(gchar **line = lines; *line; line++)
+		{
+			g_autofree gchar *url = NULL;
+			g_autofree gchar *title = NULL;
+			if(parse_import_line(*line, &url, &title) && !g_hash_table_contains(seen, url))
+			{
+				add_address_suggestion(url, title, FALSE);
+				g_hash_table_add(seen, g_steal_pointer(&url));
+			}
+		}
+	}
+	GtkTreeIter row;
+	for(gboolean valid = gtk_tree_model_get_iter_first(suggestion_bookmarks, &row); valid;
+	    valid = gtk_tree_model_iter_next(suggestion_bookmarks, &row))
+	{
+		g_autofree gchar *url = NULL;
+		g_autofree gchar *title = NULL;
+		gtk_tree_model_get(suggestion_bookmarks, &row, 0, &url, 1, &title, -1);
+		if(url && !g_hash_table_contains(seen, url))
+		{
+			add_address_suggestion(url, title, FALSE);
+			g_hash_table_add(seen, g_steal_pointer(&url));
+		}
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+queue_suggestion_refresh(void)
+{
+	if(address_suggestions && !suggestion_refresh)
+		suggestion_refresh = g_idle_add(refresh_address_suggestions, NULL);
+}
+
+GtkTreeModel *
+bookmarks_address_suggestions_init(GtkTreeModel *bookmarks)
+{
+	suggestion_bookmarks = bookmarks;
+	address_suggestions = gtk_list_store_new(2, G_TYPE_STRING, G_TYPE_STRING);
+	g_signal_connect(bookmarks, "row-changed", G_CALLBACK(queue_suggestion_refresh), NULL);
+	g_signal_connect(bookmarks, "row-inserted", G_CALLBACK(queue_suggestion_refresh), NULL);
+	refresh_address_suggestions(NULL);
+	return GTK_TREE_MODEL(address_suggestions);
+}
+
+void
+bookmarks_address_suggestions_clear(void)
+{
+	if(suggestion_refresh) g_source_remove(suggestion_refresh);
+	g_clear_object(&address_suggestions);
+}
+
+static void
+suggest_recent_visit(const gchar *url, const gchar *title)
+{
+	if(!address_suggestions) return;
+	GtkTreeModel *model = GTK_TREE_MODEL(address_suggestions);
+	GtkTreeIter row;
+	for(gboolean valid = gtk_tree_model_get_iter_first(model, &row); valid;
+	    valid = gtk_tree_model_iter_next(model, &row))
+	{
+		g_autofree gchar *value = NULL;
+		gtk_tree_model_get(model, &row, 0, &value, -1);
+		if(g_strcmp0(value, url) == 0)
+		{
+			gtk_list_store_remove(address_suggestions, &row);
+			break;
+		}
+	}
+	add_address_suggestion(url, title, TRUE);
+}
+
 void
 bookmarks_record_visit(const gchar *url, const gchar *title)
 {
@@ -515,6 +606,7 @@ bookmarks_record_visit(const gchar *url, const gchar *title)
 		close(fd);
 	}
 	if(error) g_warning("Could not save browsing history: %s", error->message);
+	else suggest_recent_visit(url, title);
 }
 
 static void
@@ -697,6 +789,7 @@ bookmarks_import_browser(GtkWindow *parent, GtkTreeModel *model)
 		                         G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error);
 	}
 	close(history_lock);
+	if(history_count && !error) queue_suggestion_refresh();
 	g_autofree gchar *summary = error ?
 	    g_strdup_printf(_("Import stopped after adding %u bookmarks.\n%s"), bookmark_count, error->message) :
 	    g_strdup_printf(_("Imported %u bookmarks and %u visited sites."), bookmark_count, history_count);

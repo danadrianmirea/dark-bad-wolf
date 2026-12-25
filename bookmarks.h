@@ -6,3 +6,5 @@ void bookmarks_edit(GtkWindow *parent, GtkTreeModel *model);
 void bookmarks_import_browser(GtkWindow *parent, GtkTreeModel *model);
 gchar *bookmarks_show_history(GtkWindow *parent);
 void bookmarks_record_visit(const gchar *url, const gchar *title);
+GtkTreeModel *bookmarks_address_suggestions_init(GtkTreeModel *bookmarks);
+void bookmarks_address_suggestions_clear(void);
