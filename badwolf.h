@@ -16,6 +16,8 @@ struct Window
 	GtkWidget *downloads_list;
 	GtkWidget *downloads_menu;
 	gboolean stay_signed_in_preference;
+	gboolean restore_last_tabs_preference;
+	gboolean restoring_session;
 	WebKitWebContext *persistent_context;
 	WebKitUserContentManager *content_manager;
 	WebKitUserContentFilterStore *content_store;

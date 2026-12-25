@@ -72,6 +72,8 @@ static void new_tabCb_clicked(GtkButton *new_tab, gpointer user_data);
 static void closeCb_clicked(GtkButton *close, gpointer user_data);
 static void
 notebookCb_switch__page(GtkNotebook *notebook, GtkWidget *page, guint page_num, gpointer user_data);
+static struct Client *
+new_browser_deferred(struct Window *window, const gchar *target_url);
 void content_managerCb_ready(GObject *store, GAsyncResult *result, gpointer user_data);
 
 static gboolean
@@ -577,6 +579,33 @@ session_preferences_path(void)
 	return g_build_filename(g_get_user_config_dir(), "badwolf", "session.ini", NULL);
 }
 
+static GKeyFile *
+load_session_preferences(void)
+{
+	g_autofree gchar *path = session_preferences_path();
+	GKeyFile *preferences = g_key_file_new();
+	g_autoptr(GError) error = NULL;
+	if(!g_key_file_load_from_file(preferences, path, G_KEY_FILE_KEEP_COMMENTS, &error) &&
+	   !g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+		g_warning("Could not read browsing session preferences: %s", error->message);
+	return preferences;
+}
+
+static gboolean
+save_session_preferences(GKeyFile *preferences, GError **error)
+{
+	g_autofree gchar *path = session_preferences_path();
+	g_autofree gchar *directory = g_path_get_dirname(path);
+	gsize length;
+	g_autofree gchar *contents = g_key_file_to_data(preferences, &length, NULL);
+	if(g_mkdir_with_parents(directory, 0700) < 0)
+	{
+		g_set_error_literal(error, G_FILE_ERROR, g_file_error_from_errno(errno), g_strerror(errno));
+		return FALSE;
+	}
+	return g_file_set_contents_full(path, contents, (gssize)length, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
+}
+
 static gboolean
 load_stay_signed_in(void)
 {
@@ -592,6 +621,93 @@ load_stay_signed_in(void)
 	gboolean enabled = g_key_file_get_boolean(preferences, "Browsing", "StaySignedIn", &error);
 	if(error) g_warning("Could not read Stay Signed In: %s", error->message);
 	return enabled;
+}
+
+static gboolean
+load_restore_last_tabs(void)
+{
+	g_autoptr(GKeyFile) preferences = load_session_preferences();
+	g_autoptr(GError) error = NULL;
+	gboolean enabled = g_key_file_get_boolean(preferences, "Browsing", "RestoreLastTabs", &error);
+	if(error) return TRUE;
+	return enabled;
+}
+
+static void
+load_pending_tab(GtkWidget *page)
+{
+	if(!page) return;
+	const gchar *uri = g_object_get_data(G_OBJECT(page), "pending-uri");
+	if(!uri) return;
+	WebKitWebView *view = g_object_get_data(G_OBJECT(page), "web-view");
+	if(view) webkit_web_view_load_uri(view, uri);
+	g_object_set_data(G_OBJECT(page), "pending-uri", NULL);
+}
+
+static gboolean
+save_session_tabs(struct Window *window)
+{
+	g_autoptr(GKeyFile) preferences = load_session_preferences();
+	g_autoptr(GError) error = NULL;
+	if(!window->restore_last_tabs_preference)
+		g_key_file_remove_group(preferences, "Session", NULL);
+	else
+	{
+		GtkNotebook *notebook = GTK_NOTEBOOK(window->notebook);
+		gint pages            = gtk_notebook_get_n_pages(notebook);
+		gchar **tabs          = g_new0(gchar *, (gsize)pages + 1);
+		for(gint i = 0; i < pages; i++)
+		{
+			GtkWidget *page = gtk_notebook_get_nth_page(notebook, i);
+			const gchar *pending = page ? g_object_get_data(G_OBJECT(page), "pending-uri") : NULL;
+			WebKitWebView *view = page ? g_object_get_data(G_OBJECT(page), "web-view") : NULL;
+			const gchar *uri = pending ? pending : (view ? webkit_web_view_get_uri(view) : NULL);
+			tabs[i] = (gchar *)((uri && *uri) ? uri : "about:blank");
+		}
+		g_key_file_set_string_list(
+		    preferences, "Session", "Tabs", (const gchar *const *)tabs, (gsize)pages);
+		g_free(tabs);
+		gint current = gtk_notebook_get_current_page(notebook);
+		g_key_file_set_integer(preferences, "Session", "ActiveTab", current < 0 ? 0 : current);
+	}
+	if(!save_session_preferences(preferences, &error))
+	{
+		g_warning("Could not save browsing session: %s", error->message);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+restore_session_tabs(struct Window *window)
+{
+	g_autoptr(GKeyFile) preferences = load_session_preferences();
+	gsize n_tabs = 0;
+	g_auto(GStrv) tabs = g_key_file_get_string_list(preferences, "Session", "Tabs", &n_tabs, NULL);
+	GtkNotebook *notebook = GTK_NOTEBOOK(window->notebook);
+	window->restoring_session = TRUE;
+	for(gsize i = 0; tabs && i < n_tabs; i++)
+	{
+		if(!tabs[i] || !*tabs[i]) continue;
+		struct Client *browser = new_browser_deferred(window, tabs[i]);
+		if(badwolf_new_tab(notebook, browser, TRUE) < 0) continue;
+		if(browser && g_strcmp0(tabs[i], "about:blank") != 0)
+			webView_tab_label_change(browser, tabs[i]);
+	}
+	window->restoring_session = FALSE;
+	if(gtk_notebook_get_n_pages(notebook) == 0)
+	{
+		gtk_button_clicked(GTK_BUTTON(window->new_tab));
+		return;
+	}
+	g_autoptr(GError) error = NULL;
+	gint active = g_key_file_get_integer(preferences, "Session", "ActiveTab", &error);
+	if(error) active = 0;
+	gint pages = gtk_notebook_get_n_pages(notebook);
+	if(active < 0) active = 0;
+	if(active >= pages) active = pages - 1;
+	gtk_notebook_set_current_page(notebook, active);
+	load_pending_tab(gtk_notebook_get_nth_page(notebook, active));
 }
 
 static WebKitWebContext *
@@ -632,8 +748,8 @@ create_browsing_context(struct Window *window, gboolean persistent)
 	return context;
 }
 
-struct Client *
-new_browser(struct Window *window, const gchar *target_url, struct Client *old_browser)
+static struct Client *
+create_browser(struct Window *window, const gchar *target_url, struct Client *old_browser, gboolean lazy)
 {
 	struct Client *browser = malloc(sizeof(struct Client));
 	target_url             = badwolf_ensure_uri_scheme(target_url, (old_browser == NULL));
@@ -645,6 +761,9 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	browser->context_id = old_browser == NULL ? context_id_counter++ : old_browser->context_id;
 	browser->box        = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_name(browser->box, "browser__box");
+	if(old_browser == NULL && lazy)
+		g_object_set_data_full(
+		    G_OBJECT(browser->box), "pending-uri", g_strdup(target_url), g_free);
 
 	browser->toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_set_name(browser->toolbar, "browser__toolbar");
@@ -804,9 +923,21 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	/* signals for box container */
 	g_signal_connect(browser->box, "key-press-event", G_CALLBACK(boxCb_key_press_event), browser);
 
-	if(old_browser == NULL) webkit_web_view_load_uri(browser->webView, target_url);
+	if(old_browser == NULL && !lazy) webkit_web_view_load_uri(browser->webView, target_url);
 
 	return browser;
+}
+
+struct Client *
+new_browser(struct Window *window, const gchar *target_url, struct Client *old_browser)
+{
+	return create_browser(window, target_url, old_browser, FALSE);
+}
+
+static struct Client *
+new_browser_deferred(struct Window *window, const gchar *target_url)
+{
+	return create_browser(window, target_url, NULL, TRUE);
 }
 
 /* badwolf_new_tab: Inserts struct Client *browser in GtkNotebook *notebook 
@@ -1258,19 +1389,10 @@ toggle_stay_signed_in(GtkCheckMenuItem *item, gpointer data)
 	struct Window *window = data;
 	gboolean enabled = gtk_check_menu_item_get_active(item);
 	if(enabled == window->stay_signed_in_preference) return;
-	g_autofree gchar *path = session_preferences_path();
-	g_autofree gchar *directory = g_path_get_dirname(path);
-	g_autoptr(GKeyFile) preferences = g_key_file_new();
+	g_autoptr(GKeyFile) preferences = load_session_preferences();
 	g_key_file_set_boolean(preferences, "Browsing", "StaySignedIn", enabled);
-	gsize length;
-	g_autofree gchar *contents = g_key_file_to_data(preferences, &length, NULL);
 	g_autoptr(GError) error = NULL;
-	if(g_mkdir_with_parents(directory, 0700) < 0)
-		g_set_error_literal(&error, G_FILE_ERROR, g_file_error_from_errno(errno), g_strerror(errno));
-	else
-		g_file_set_contents_full(path, contents, (gssize)length, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error);
-
-	if(error)
+	if(!save_session_preferences(preferences, &error))
 		gtk_check_menu_item_set_active(item, window->stay_signed_in_preference);
 	else
 		window->stay_signed_in_preference = enabled;
@@ -1278,6 +1400,28 @@ toggle_stay_signed_in(GtkCheckMenuItem *item, gpointer data)
 	    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
 	    error ? GTK_MESSAGE_ERROR : GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s",
 	    error ? error->message : _("Restart Dark Badwolf to apply Stay Signed In."));
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
+static void
+toggle_restore_last_tabs(GtkCheckMenuItem *item, gpointer data)
+{
+	struct Window *window = data;
+	gboolean enabled = gtk_check_menu_item_get_active(item);
+	if(enabled == window->restore_last_tabs_preference) return;
+	g_autoptr(GKeyFile) preferences = load_session_preferences();
+	g_key_file_set_boolean(preferences, "Browsing", "RestoreLastTabs", enabled);
+	g_autoptr(GError) error = NULL;
+	if(!save_session_preferences(preferences, &error))
+		gtk_check_menu_item_set_active(item, window->restore_last_tabs_preference);
+	else
+		window->restore_last_tabs_preference = enabled;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window->main_window),
+	    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+	    error ? GTK_MESSAGE_ERROR : GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s",
+	    error ? error->message : _("Restart Dark Badwolf to apply Restore Last Tabs."));
 	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
 	gtk_dialog_run(GTK_DIALOG(dialog));
 	gtk_widget_destroy(dialog);
@@ -1297,6 +1441,15 @@ browser_menu(struct Window *window)
 	gtk_widget_set_tooltip_text(stay_signed_in, _("Keep cookies and website data between launches. Changes apply after restart."));
 	gtk_menu_shell_append(GTK_MENU_SHELL(edit), stay_signed_in);
 	g_signal_connect(stay_signed_in, "toggled", G_CALLBACK(toggle_stay_signed_in), window);
+	GtkWidget *restore_last_tabs =
+	    gtk_check_menu_item_new_with_mnemonic(_("_Restore Last Tabs"));
+	gtk_check_menu_item_set_active(
+	    GTK_CHECK_MENU_ITEM(restore_last_tabs), window->restore_last_tabs_preference);
+	gtk_widget_set_tooltip_text(restore_last_tabs,
+	    _("Reopen the tabs from the last session on startup. Changes apply after restart."));
+	gtk_menu_shell_append(GTK_MENU_SHELL(edit), restore_last_tabs);
+	g_signal_connect(
+	    restore_last_tabs, "toggled", G_CALLBACK(toggle_restore_last_tabs), window);
 	GtkWidget *view = add_menu(bar, _("_View"));
 	GtkWidget *bookmarks = add_menu(view, _("_Bookmarks"));
 	window->downloads_menu = add_menu(view, _("_Downloads"));
@@ -1337,6 +1490,7 @@ notebookCb_switch__page(GtkNotebook *notebook, GtkWidget *page, guint page_num, 
 {
 	(void)page_num;
 	struct Window *window = (struct Window *)user_data;
+	if(!window->restoring_session) load_pending_tab(page);
 	GtkWidget *label      = gtk_notebook_get_tab_label(notebook, page);
 
 	// TODO: Maybe find a better way to store the title
@@ -1345,6 +1499,15 @@ notebookCb_switch__page(GtkNotebook *notebook, GtkWidget *page, guint page_num, 
 		g_autofree gchar *title = gtk_widget_get_tooltip_text(label);
 		gtk_window_set_title(GTK_WINDOW(window->main_window), title);
 	}
+}
+
+static gboolean
+main_windowCb_delete_event(GtkWidget *widget, GdkEvent *event, gpointer user_data)
+{
+	(void)widget;
+	(void)event;
+	save_session_tabs((struct Window *)user_data);
+	return FALSE;
 }
 
 void
@@ -1445,6 +1608,7 @@ main(int argc, char *argv[])
 	fprintf(stderr, _("webkit-web-extension directory set to: %s\n"), web_extensions_directory);
 
 	window->stay_signed_in_preference = load_stay_signed_in();
+	window->restore_last_tabs_preference = load_restore_last_tabs();
 	if(window->stay_signed_in_preference)
 		window->persistent_context = create_browsing_context(window, TRUE);
 
@@ -1535,6 +1699,7 @@ main(int argc, char *argv[])
 	g_signal_connect(
 	    window->main_window, "key-press-event", G_CALLBACK(main_windowCb_key_press_event), window);
 
+	g_signal_connect(window->main_window, "delete-event", G_CALLBACK(main_windowCb_delete_event), window);
 	g_signal_connect(window->main_window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 	g_signal_connect(window->new_tab, "clicked", G_CALLBACK(new_tabCb_clicked), window);
 	g_signal_connect(window->notebook, "switch-page", G_CALLBACK(notebookCb_switch__page), window);
@@ -1543,14 +1708,16 @@ main(int argc, char *argv[])
 	gtk_widget_show(window->new_tab);
 	gtk_widget_show_all(window->main_window);
 
-	if(argc == 1)
-		gtk_button_clicked(GTK_BUTTON(window->new_tab));
-	else
+	if(argc > 1)
 	{
 		for(int i = 1; i < argc; ++i)
 			badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, argv[i], NULL), FALSE);
 		gtk_notebook_set_current_page(GTK_NOTEBOOK(window->notebook), 0);
 	}
+	else if(window->restore_last_tabs_preference)
+		restore_session_tabs(window);
+	else
+		gtk_button_clicked(GTK_BUTTON(window->new_tab));
 
 	gtk_main();
 
