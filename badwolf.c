@@ -863,11 +863,23 @@ populate_bookmarks(GtkWidget *menu, gpointer data)
 	} while(gtk_tree_model_iter_next(model, &iter));
 }
 
+static void
+edit_bookmarks(GtkMenuItem *item, gpointer data)
+{
+	(void)item;
+	struct Window *window = data;
+	bookmarks_edit(GTK_WINDOW(window->main_window), bookmarks_completion_model);
+}
+
 static GtkWidget *
 browser_menu(struct Window *window)
 {
 	GtkWidget *bar = gtk_menu_bar_new();
 	GtkWidget *file = add_menu(bar, _("_File"));
+	GtkWidget *edit = add_menu(bar, _("_Edit"));
+	GtkWidget *edit_item = gtk_menu_item_new_with_mnemonic(_("_Edit Bookmarks"));
+	gtk_menu_shell_append(GTK_MENU_SHELL(edit), edit_item);
+	g_signal_connect(edit_item, "activate", G_CALLBACK(edit_bookmarks), window);
 	GtkWidget *view = add_menu(bar, _("_View"));
 	GtkWidget *bookmarks = add_menu(view, _("_Bookmarks"));
 	window->downloads_menu = add_menu(view, _("_Downloads"));
