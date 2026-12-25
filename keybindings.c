@@ -73,7 +73,6 @@ toggle_caret_browsing(WebKitWebView *webView)
  * Theses shortcuts should be avoided as much as possible:
  * - Single key shortcuts (ie. backspace and space)
  * - Triple key shortcuts (except for Ctrl+Shift)
- * - Unix Terminal shortcuts (specially Ctrl-W)
  *
  * loosely follows https://developer.gnome.org/hig/stable/keyboard-input.html
  */
@@ -190,10 +189,18 @@ main_windowCb_key_press_event(GtkWidget *widget, GdkEvent *event, gpointer user_
 	struct Window *window = (struct Window *)user_data;
 
 	GdkEventKey *key = (GdkEventKey *)event;
-	if(key->keyval == GDK_KEY_d && (key->state & gtk_accelerator_get_default_mod_mask()) == GDK_CONTROL_MASK)
+	if((key->keyval == GDK_KEY_d || key->keyval == GDK_KEY_w) &&
+	   (key->state & gtk_accelerator_get_default_mod_mask()) == GDK_CONTROL_MASK)
 	{
 		GtkNotebook *tabs = GTK_NOTEBOOK(window->notebook);
 		GtkWidget *page = gtk_notebook_get_nth_page(tabs, gtk_notebook_get_current_page(tabs));
+		if(page && key->keyval == GDK_KEY_w)
+		{
+			WebKitWebView *view = g_object_get_data(G_OBJECT(page), "web-view");
+			if(!view) return FALSE;
+			webkit_web_view_try_close(view);
+			return TRUE;
+		}
 		GtkButton *button = page ? g_object_get_data(G_OBJECT(page), "bookmark-button") : NULL;
 		if(button)
 		{

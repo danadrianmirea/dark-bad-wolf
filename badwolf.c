@@ -666,6 +666,7 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	                   TRUE,
 	                   BADWOLF_TOOLBAR_PADDING);
 	GtkWidget *bookmark = bookmark_button_new(bookmarks_completion_model, GTK_WIDGET(browser->webView));
+	g_object_set_data(G_OBJECT(browser->box), "web-view", browser->webView);
 	g_object_set_data(G_OBJECT(browser->box), "bookmark-button", bookmark);
 	gtk_box_pack_start(GTK_BOX(browser->toolbar), bookmark, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
 	GtkWidget *passwords = gtk_button_new_with_label("Passwords");
