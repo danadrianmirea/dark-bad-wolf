@@ -344,8 +344,16 @@ WebViewCb_decide_policy(WebKitWebView *web_view,
 static void
 WebViewCb_load_changed(WebKitWebView *webView, WebKitLoadEvent load_event, gpointer user_data)
 {
-	(void)webView;
-	(void)load_event;
+	if(load_event == WEBKIT_LOAD_STARTED)
+		g_object_set_data(G_OBJECT(webView), "history-committed", NULL);
+	else if(load_event == WEBKIT_LOAD_COMMITTED)
+		g_object_set_data(G_OBJECT(webView), "history-committed", GINT_TO_POINTER(TRUE));
+	else if(load_event == WEBKIT_LOAD_FINISHED &&
+	        g_object_get_data(G_OBJECT(webView), "history-committed"))
+	{
+		g_object_set_data(G_OBJECT(webView), "history-committed", NULL);
+		bookmarks_record_visit(webkit_web_view_get_uri(webView), webkit_web_view_get_title(webView));
+	}
 	struct Client *browser = (struct Client *)user_data;
 
 	gtk_widget_set_sensitive(browser->back, webkit_web_view_can_go_back(browser->webView));
@@ -922,6 +930,24 @@ edit_bookmarks(GtkMenuItem *item, gpointer data)
 	bookmarks_edit(GTK_WINDOW(window->main_window), bookmarks_completion_model);
 }
 
+static void
+import_browser(GtkMenuItem *item, gpointer data)
+{
+	(void)item;
+	struct Window *window = data;
+	bookmarks_import_browser(GTK_WINDOW(window->main_window), bookmarks_completion_model);
+}
+
+static void
+show_history(GtkMenuItem *item, gpointer data)
+{
+	(void)item;
+	struct Window *window = data;
+	g_autofree gchar *uri = bookmarks_show_history(GTK_WINDOW(window->main_window));
+	if(uri)
+		badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), TRUE);
+}
+
 static GtkWidget *
 browser_menu(struct Window *window)
 {
@@ -937,10 +963,16 @@ browser_menu(struct Window *window)
 	badwolf_downloads_init(window);
 	GtkWidget *help = add_menu(bar, _("_Help"));
 	GtkWidget *new_item = gtk_menu_item_new_with_mnemonic(_("_New Tab"));
+	GtkWidget *import = gtk_menu_item_new_with_mnemonic(_("_Import from Browser…"));
+	GtkWidget *history = gtk_menu_item_new_with_mnemonic(_("_History"));
 	GtkWidget *exit_item = gtk_menu_item_new_with_mnemonic(_("E_xit"));
 	GtkWidget *about = gtk_menu_item_new_with_mnemonic(_("_About"));
 
 	gtk_menu_shell_append(GTK_MENU_SHELL(file), new_item);
+	gtk_menu_shell_append(GTK_MENU_SHELL(file), import);
+	gtk_menu_shell_append(GTK_MENU_SHELL(view), history);
+	g_signal_connect(import, "activate", G_CALLBACK(import_browser), window);
+	g_signal_connect(history, "activate", G_CALLBACK(show_history), window);
 	gtk_menu_shell_append(GTK_MENU_SHELL(file), gtk_separator_menu_item_new());
 	gtk_menu_shell_append(GTK_MENU_SHELL(file), exit_item);
 	gtk_menu_shell_append(GTK_MENU_SHELL(help), about);

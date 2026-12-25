@@ -8,3 +8,4 @@
 *.log
 __pycache__/
 /cookies.inc
+/browser-import.inc
