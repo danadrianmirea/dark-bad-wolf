@@ -11,32 +11,69 @@ const edited = new WeakSet();
 const filled = new WeakSet();
 const sensitive = /(?:password|passcode|(?:^|[-_])pin(?:$|[-_])|otp|one.?time|verif|security.?code|token|secret|captcha|card|cc[-_]|cvv|cvc|iban|bank|social.?security|ssn|passport|tax.?id|recovery)/i;
 
+const fieldSelector = 'input,select,textarea';
+const observedRoots = new WeakSet();
+const observedSubmissions = new WeakSet();
+
+function parentAcrossShadow(element) {
+    return element.parentElement || element.getRootNode().host || null;
+}
 function active(field) {
-    return !field.disabled && !field.readOnly && field.getClientRects().length > 0 &&
-        !field.closest('[hidden],[inert],[aria-hidden="true"]') &&
-        getComputedStyle(field).visibility === 'visible';
+    if (field.disabled || field.readOnly || !field.getClientRects().length ||
+        getComputedStyle(field).visibility !== 'visible') return false;
+    for (let element = field; element; element = parentAcrossShadow(element))
+        if (element.matches('[hidden],[inert],[aria-hidden="true"]')) return false;
+    return true;
+}
+function formScope(element) {
+    if (element.form) return element.form;
+    let fallback = null;
+    for (let node = element; node; node = parentAcrossShadow(node)) {
+        if (node.matches('form,[role="form"]') || node.localName.endsWith('-form')) return node;
+        if (!fallback && node.matches('fieldset,dialog,[role="dialog"]')) fallback = node;
+    }
+    return fallback;
+}
+function walkFields(root, visit) {
+    for (const element of root.querySelectorAll('*')) {
+        if (element.matches(fieldSelector)) visit(element);
+        if (element.shadowRoot) {
+            observeRoot(element.shadowRoot);
+            walkFields(element.shadowRoot, visit);
+        }
+    }
+}
+function controlsFor(form) {
+    const controls = new Set(Array.from(form.elements || []).filter(field => field.matches(fieldSelector)));
+    walkFields(form, field => {
+        if (formScope(field) === form) controls.add(field);
+    });
+    return [...controls];
 }
 function formAction(form, submitter) {
     try {
-        const action = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction :
-            form.action || location.href, location.href);
-        const method = submitter?.getAttribute('formmethod') || form.method;
-        return action.origin === site && method !== 'dialog' ? action : null;
+        const action = new URL(submitter?.getAttribute('formaction') ||
+            form.getAttribute('action') || form.getAttribute('data-action') || location.href, location.href);
+        const method = submitter?.getAttribute('formmethod') || form.getAttribute('method');
+        return action.origin === site && method?.toLowerCase() !== 'dialog' ? action : null;
     } catch { return null; }
+}
+function formMethod(form, submitter) {
+    return (submitter?.getAttribute('formmethod') || form.getAttribute('method') ||
+        (form.localName === 'form' ? 'get' : 'post')).toLowerCase();
 }
 function fields(form, submitter) {
     const action = formAction(form, submitter);
     if (!action) return null;
-    const controls = Array.from(form.elements).filter(field =>
-        ['INPUT', 'SELECT', 'TEXTAREA'].includes(field.tagName));
+    const controls = controlsFor(form);
     const passwords = controls.filter(field => field.type === 'password');
     const login = passwords.length === 1 && passwords[0].autocomplete !== 'new-password';
-    const method = (submitter?.getAttribute('formmethod') || form.method).toLowerCase();
+    const method = formMethod(form, submitter);
     const counts = new Map();
     const fields = [];
     for (const field of controls) {
         const name = field.name || field.id || (field.type === 'password' ? 'password' : '');
-        if (!name || field.autocomplete === 'off') continue;
+        if (!name) continue;
         if (field.type === 'password') {
             if (!login || method !== 'post') continue;
         } else {
@@ -61,7 +98,7 @@ function set(field, value) {
     const prototype = field.tagName === 'INPUT' ? HTMLInputElement.prototype :
         field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, value);
-    for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, {bubbles: true}));
+    for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, {bubbles: true, composed: true}));
 }
 let googleIdentifier = pendingIdentifier;
 let googleSubmission = '';
@@ -103,7 +140,7 @@ function captureGoogle(stage) {
             (accountKey(account) === accountKey(googleUser) && password.value === googlePassword) ||
             googleSubmission === password.value) return;
         googleSubmission = password.value;
-        handler.postMessage({token, values: {'google-user': account, 'google-password': password.value}});
+        remember({'google-user': account, 'google-password': password.value});
     }
 }
 if (google) {
@@ -132,8 +169,13 @@ function storedValue({key, oldKey}) {
 function scan() {
     if (globalThis.badwolfAutofillScope !== scope || location.origin !== site) return;
     if (google) { fillGoogle(); return; }
-    for (const form of document.forms) {
-        if (Array.from(form.elements).some(field =>
+    const forms = new Set();
+    walkFields(document, field => {
+        const form = formScope(field);
+        if (form) forms.add(form);
+    });
+    for (const form of forms) {
+        if (Array.from(form.elements || []).some(field =>
             field.hasAttribute('formaction') && !formAction(form, field))) continue;
         const list = fields(form);
         if (!list) continue;
@@ -150,29 +192,25 @@ function scan() {
             (account ? storedValue(account) : '') || '';
         const lastUser = saved['site-last-user'] || savedUser;
         if (username && lastUser) set(username, lastUser);
-        if (!password || document.querySelectorAll('input[type=password]').length !== 1) continue;
+        if (!password || !active(password.field)) continue;
         const secret = saved['site-login-password'] || legacyPass || storedValue(password);
         const sameAccount = username ? savedUser && username.value === savedUser :
             password.field.autocomplete === 'current-password';
         if (secret && sameAccount) set(password.field, secret);
     }
 }
-function noteEdit(event) {
-    if (event.isTrusted) edited.add(event.target);
+function remember(values) {
+    handler.postMessage({token, values});
+    Object.assign(saved, values);
 }
-document.addEventListener('input', noteEdit, true);
-document.addEventListener('change', noteEdit, true);
-document.addEventListener('submit', event => {
-    if (google) {
-        if (event.isTrusted) {
-            captureGoogle('identifier');
-            captureGoogle('password');
-        }
-        return;
-    }
-    if (!event.isTrusted || location.origin !== site ||
+function noteEdit(event) {
+    const field = event.composedPath()[0];
+    if (event.isTrusted && field?.matches?.(fieldSelector)) edited.add(field);
+}
+function captureForm(form, submitter) {
+    if (!form || google || location.origin !== site ||
         globalThis.badwolfAutofillScope !== scope) return;
-    const entries = fields(event.target, event.submitter);
+    const entries = fields(form, submitter);
     if (!entries?.some(({field}) => edited.has(field) && active(field))) return;
     const values = {};
     let changed = false;
@@ -180,7 +218,7 @@ document.addEventListener('submit', event => {
     const password = entries.find(({field}) => field.type === 'password')?.field;
     if (account && active(account) && edited.has(account) && account.value &&
         account.value !== saved['site-last-user'])
-        handler.postMessage({token, identifier: account.value});
+        remember({'site-last-user': account.value});
     if (account?.value && password && active(password) && edited.has(password) &&
         password.value && password.value.length <= 4096 &&
         (account.value !== saved['site-login-user'] || password.value !== saved['site-login-password'])) {
@@ -197,8 +235,45 @@ document.addEventListener('submit', event => {
         values[key] = field.value;
         if (field.value !== storedValue(entry) || !Object.hasOwn(saved, key)) changed = true;
     }
-    if (changed) handler.postMessage({token, values});
-}, true);
+    if (changed) remember(values);
+}
+function onSubmission(event) {
+    if (!event.isTrusted || observedSubmissions.has(event)) return;
+    observedSubmissions.add(event);
+    if (google) {
+        captureGoogle('identifier');
+        captureGoogle('password');
+    } else {
+        captureForm(event.target, event.submitter);
+    }
+}
+function onContinuationClick(event) {
+    if (!event.isTrusted || google) return;
+    const button = event.composedPath().find(element =>
+        element.matches?.('button,input[type="submit"],[role="button"]'));
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    const form = formScope(button);
+    if (!form) return;
+    const label = (button.textContent || button.value || button.getAttribute('aria-label') || '').trim();
+    const explicit = button.type === 'submit' || button.hasAttribute('formaction') ||
+        button.hasAttribute('data-submit') || /\bsubmit\b/i.test(button.getAttribute('data-action') || '');
+    const continuation = /^(log[ -]?in|sign[ -]?in|sign[ -]?up|continue|next|submit|save|send|post|register|conecteaz\u0103-te|autentificare|continu\u0103|trimite|anmelden|connexion|se connecter|iniciar sesi[o\u00f3]n)\s*[.!]?$/i;
+    if (explicit || continuation.test(label)) captureForm(form, button);
+}
+function onContinuationKey(event) {
+    if (!event.isTrusted || google || event.key !== 'Enter' || event.isComposing || event.repeat) return;
+    const field = event.composedPath()[0];
+    if (!field?.matches?.('input') || !edited.has(field)) return;
+    const form = formScope(field);
+    if (form && form.localName !== 'form') captureForm(form, null);
+}
+function observeRoot(root) {
+    if (observedRoots.has(root)) return;
+    observedRoots.add(root);
+    root.addEventListener('submit', onSubmission, true);
+    observer.observe(root, {subtree: true, childList: true, attributes: true,
+        attributeFilter: ['class', 'hidden', 'disabled', 'readonly', 'type']});
+}
 
 let pending = false;
 const observer = new MutationObserver(() => {
@@ -206,7 +281,10 @@ const observer = new MutationObserver(() => {
     pending = true;
     setTimeout(() => { pending = false; scan(); }, 120);
 });
-observer.observe(document.documentElement, {subtree: true, childList: true, attributes: true,
-    attributeFilter: ['class', 'hidden', 'disabled', 'readonly', 'type']});
+document.addEventListener('input', noteEdit, true);
+document.addEventListener('change', noteEdit, true);
+document.addEventListener('click', onContinuationClick, true);
+document.addEventListener('keydown', onContinuationKey, true);
+observeRoot(document);
 scan();
 return true;

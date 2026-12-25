@@ -296,7 +296,7 @@ WebViewCb_create(WebKitWebView *related_web_view,
 
 	browser = new_browser(old_browser->window, NULL, old_browser);
 
-	if(badwolf_new_tab(GTK_NOTEBOOK(old_browser->window->notebook), browser, FALSE) < 0)
+	if(badwolf_new_tab(GTK_NOTEBOOK(old_browser->window->notebook), browser, TRUE) < 0)
 		return NULL;
 	else
 		return browser->webView;
@@ -480,6 +480,18 @@ locationCb_activate(GtkEntry *location, gpointer user_data)
 	                         badwolf_ensure_uri_scheme(gtk_entry_get_text(location), TRUE));
 
 	return TRUE;
+}
+
+static gboolean
+locationCb_match_selected(GtkEntryCompletion *completion, GtkTreeModel *model,
+                          GtkTreeIter *row, gpointer user_data)
+{
+	GtkEntry *entry = GTK_ENTRY(gtk_entry_completion_get_entry(completion));
+	g_autofree gchar *url = NULL;
+	gtk_tree_model_get(model, row, 0, &url, -1);
+	if(!url) return FALSE;
+	gtk_entry_set_text(entry, url);
+	return locationCb_activate(entry, user_data);
 }
 
 static void
@@ -700,6 +712,8 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 
 		bookmarks_completion_setup(location_completion, address_completion_model);
 		gtk_entry_set_completion(GTK_ENTRY(browser->location), location_completion);
+		g_signal_connect(location_completion, "match-selected",
+		                 G_CALLBACK(locationCb_match_selected), browser);
 		g_object_unref(location_completion);
 	}
 
@@ -804,6 +818,7 @@ badwolf_new_tab(GtkNotebook *notebook, struct Client *browser, bool auto_switch)
 	if(auto_switch)
 	{
 		gtk_notebook_set_current_page(notebook, gtk_notebook_page_num(notebook, browser->box));
+		gtk_widget_grab_focus(GTK_WIDGET(browser->webView));
 	}
 
 	return 0;
@@ -1388,12 +1403,13 @@ main(int argc, char *argv[])
 	gtk_widget_show_all(window->main_window);
 
 	if(argc == 1)
-		badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, NULL, NULL), FALSE);
+		gtk_button_clicked(GTK_BUTTON(window->new_tab));
 	else
+	{
 		for(int i = 1; i < argc; ++i)
 			badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, argv[i], NULL), FALSE);
-
-	gtk_notebook_set_current_page(GTK_NOTEBOOK(window->notebook), 0);
+		gtk_notebook_set_current_page(GTK_NOTEBOOK(window->notebook), 0);
+	}
 
 	gtk_main();
 

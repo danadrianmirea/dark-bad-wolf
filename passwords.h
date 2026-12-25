@@ -151,20 +151,6 @@ struct AutofillView {
     char *path;
 };
 
-struct AutofillSave {
-    char *origin;
-    char *value;
-};
-
-static void autofill_save_free(gpointer data, GClosure *closure)
-{
-    (void)closure;
-    struct AutofillSave *save = data;
-    g_free(save->origin);
-    secret_password_free(save->value);
-    g_free(save);
-}
-
 static gboolean autofill_store_fields(const char *origin, GVariant *updates, GError **error)
 {
     g_autoptr(AutofillSecret) old = secret_password_lookup_sync(&autofill_schema, NULL, error,
@@ -197,18 +183,6 @@ static gboolean autofill_store_fields(const char *origin, GVariant *updates, GEr
     g_autoptr(AutofillSecret) text = g_variant_print(fields, FALSE);
     return secret_password_store_sync(&autofill_schema, SECRET_COLLECTION_DEFAULT, label,
         text, NULL, error, "origin", origin, "path", AUTOFILL_SITE_SCOPE, NULL);
-}
-
-static void autofill_save_response(GtkDialog *dialog, gint response, gpointer data)
-{
-    struct AutofillSave *save = data;
-    if (response == GTK_RESPONSE_ACCEPT) {
-        g_autoptr(GError) error = NULL;
-        g_autoptr(GVariant) fields = g_variant_parse(G_VARIANT_TYPE("a{ss}"), save->value, NULL, NULL, &error);
-        if (!fields || !autofill_store_fields(save->origin, fields, &error))
-            login_notice(GTK_WINDOW(dialog), error ? error->message : "Could not save form data.");
-    }
-    gtk_widget_destroy(GTK_WIDGET(dialog));
 }
 
 static void autofill_message(WebKitUserContentManager *manager, WebKitJavascriptResult *result,
@@ -254,21 +228,14 @@ static void autofill_message(WebKitUserContentManager *manager, WebKitJavascript
     }
     g_autoptr(GVariant) submitted = g_variant_ref_sink(g_variant_builder_end(&fields));
     if (!g_variant_n_children(submitted)) return;
-    GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(view));
-    if (!GTK_IS_WINDOW(top) || !gtk_widget_get_mapped(GTK_WIDGET(view))) return;
-    struct AutofillSave *save = g_new0(struct AutofillSave, 1);
-    save->origin = g_strdup(state->origin);
-    save->value = g_variant_print(submitted, FALSE);
-    GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(top), GTK_DIALOG_DESTROY_WITH_PARENT,
-        GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Save form data for %s?", save->origin);
-    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
-        "The desktop keyring will store the submitted values for automatic filling on matching forms on this site.");
-    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Not Now", GTK_RESPONSE_CANCEL,
-                           "_Save", GTK_RESPONSE_ACCEPT, NULL);
-    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
-    g_signal_connect_data(dialog, "response", G_CALLBACK(autofill_save_response), save,
-                          autofill_save_free, 0);
-    gtk_widget_show(dialog);
+    g_autoptr(GError) error = NULL;
+    if (!autofill_store_fields(state->origin, submitted, &error)) {
+        GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(view));
+        if (GTK_IS_WINDOW(top) && gtk_widget_get_mapped(GTK_WIDGET(view)))
+            login_notice(GTK_WINDOW(top), error ? error->message : "Could not save form data.");
+        else
+            g_warning("Could not save form data: %s", error ? error->message : "keyring unavailable");
+    }
 }
 
 static void autofill_lookup_finished(GObject *source, GAsyncResult *result, gpointer data)

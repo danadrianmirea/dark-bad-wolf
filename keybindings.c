@@ -14,7 +14,7 @@ about_dialogCb_activate_link(GtkAboutDialog *about_dialog, gchar *uri, gpointer 
 	(void)about_dialog;
 	struct Window *window = (struct Window *)user_data;
 
-	badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), FALSE);
+	badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), TRUE);
 
 	gtk_dialog_response(GTK_DIALOG(about_dialog), GTK_RESPONSE_CLOSE);
 
