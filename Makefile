@@ -9,10 +9,12 @@ VERSION_FULL = $(VERSION)`./version.sh`
 
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
+LIBEXECDIR ?= $(PREFIX)/libexec
 MANDIR  ?= $(PREFIX)/share/man
 DOCDIR  ?= $(PREFIX)/share/doc/badwolf-$(VERSION)
 DATADIR ?= $(PREFIX)/share/badwolf
 APPSDIR ?= $(PREFIX)/share/applications
+LIBGCRYPT_LIBDIR ?= $(PREFIX)/opt/libgcrypt-1.10.4/lib
 
 CC        ?= cc
 CFLAGS    ?= -g -O2 -pie -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wall -Wextra -Wconversion -Wsign-conversion -O2 -Werror=implicit-function-declaration -Werror=implicit-int -Werror=vla
@@ -91,8 +93,17 @@ test: $(EXE_test)
 
 .PHONY: install
 install: all
-	mkdir -p $(DESTDIR)$(BINDIR)
-	cp -p badwolf $(DESTDIR)$(BINDIR)/
+	mkdir -p $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBEXECDIR)
+	cp -p $(EXE) $(DESTDIR)$(LIBEXECDIR)/$(EXE)
+	{ \
+		echo '#!/bin/sh'; \
+		echo 'if [ -d "$(LIBGCRYPT_LIBDIR)" ]; then'; \
+		echo 'LD_LIBRARY_PATH="$(LIBGCRYPT_LIBDIR)$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}"'; \
+		echo 'export LD_LIBRARY_PATH'; \
+		echo 'fi'; \
+		echo 'exec "$(LIBEXECDIR)/badwolf" "$$@"'; \
+	} > $(DESTDIR)$(BINDIR)/badwolf
+	chmod 755 $(DESTDIR)$(BINDIR)/badwolf
 	mkdir -p $(DESTDIR)$(MANDIR)/man1
 	cp -p badwolf.1 $(DESTDIR)$(MANDIR)/man1/
 	mkdir -p $(DESTDIR)$(DATADIR)/locale
