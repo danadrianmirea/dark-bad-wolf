@@ -9,3 +9,4 @@
 __pycache__/
 /cookies.inc
 /browser-import.inc
+/autofill.inc

@@ -69,7 +69,10 @@ browser-import.inc: browser-import.py
 	xxd -i < $< > $@
 
 bookmarks.o: browser-import.inc
-badwolf.o: passwords.h config.h cookies.inc
+autofill.inc: autofill.js
+	xxd -i < $< > $@
+
+badwolf.o: passwords.h autofill.inc config.h cookies.inc
 badwolf: $(OBJS)
 	$(CC) -std=c11 -o $@ $(OBJS) $(LDFLAGS) $(LIBS)
 
@@ -105,7 +108,7 @@ install: all
 
 .PHONY: clean
 clean:
-	rm -fr browser-import.inc cookies.inc locale content-filters.json $(OBJS) $(OBJS_test) $(EXE) $(EXE_test)
+	rm -fr autofill.inc browser-import.inc cookies.inc locale content-filters.json $(OBJS) $(OBJS_test) $(EXE) $(EXE_test)
 
 format: *.c *.h
 	clang-format -style=file -assume-filename=.clang-format -i *.c *.h

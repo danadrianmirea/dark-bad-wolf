@@ -640,6 +640,7 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	                                                window->content_manager,
 	                                                NULL));
 	gtk_widget_set_name(GTK_WIDGET(browser->webView), "browser__webView");
+	autofill_attach(browser->webView);
 	if(old_browser == NULL)
 	{
 		g_object_unref(web_context);

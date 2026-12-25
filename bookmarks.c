@@ -22,13 +22,44 @@ location_completion_matches(GtkEntryCompletion *completion,
 	return searchable && strstr(searchable, key) != NULL;
 }
 
+#define URL_PREVIEW_CHARS 72
+
+static void
+render_url_preview(GtkCellLayout *layout, GtkCellRenderer *renderer, GtkTreeModel *model,
+                   GtkTreeIter *row, gpointer data)
+{
+	(void)layout;
+	(void)data;
+	g_autofree gchar *url = NULL;
+	gtk_tree_model_get(model, row, 0, &url, -1);
+	g_autofree gchar *preview = NULL;
+	if(url && g_utf8_strlen(url, -1) > URL_PREVIEW_CHARS)
+	{
+		g_autofree gchar *start = g_utf8_substring(url, 0, URL_PREVIEW_CHARS - 1);
+		preview = g_strconcat(start, "…", NULL);
+	}
+	g_object_set(renderer, "text", preview ? preview : url, NULL);
+}
+
 void
 bookmarks_completion_setup(GtkEntryCompletion *location_completion, GtkTreeModel *tree_model)
 {
 	gtk_entry_completion_set_model(location_completion, tree_model);
 	gtk_entry_completion_set_text_column(location_completion, 0);
 	gtk_entry_completion_set_match_func(location_completion, location_completion_matches, NULL, NULL);
-	gtk_entry_completion_set_inline_selection(location_completion, BADWOLF_LOCATION_INLINE_SELECTION);
+	/* Keep the typed text visible while moving through popup matches. */
+	gtk_entry_completion_set_inline_selection(location_completion, FALSE);
+	gtk_entry_completion_set_popup_set_width(location_completion, FALSE);
+	GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(location_completion));
+	for(GList *cell = cells; cell; cell = cell->next)
+	{
+		GtkCellRenderer *renderer = cell->data;
+		g_object_set(renderer, "ellipsize", PANGO_ELLIPSIZE_END,
+		             "max-width-chars", URL_PREVIEW_CHARS, "xalign", 0.0f, NULL);
+		gtk_cell_layout_set_cell_data_func(GTK_CELL_LAYOUT(location_completion), renderer,
+		                                 render_url_preview, NULL, NULL);
+	}
+	g_list_free(cells);
 }
 
 static void
@@ -379,7 +410,7 @@ bookmarks_edit(GtkWindow *parent, GtkTreeModel *model)
 	GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
 	g_object_set(renderer, "ellipsize", PANGO_ELLIPSIZE_END, "max-width-chars", 65, NULL);
 	gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(combo), renderer, TRUE);
-	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(combo), renderer, "text", 0);
+	gtk_cell_layout_set_cell_data_func(GTK_CELL_LAYOUT(combo), renderer, render_url_preview, NULL, NULL);
 	struct BookmarkEditor editor = {gtk_entry_new(), gtk_entry_new()};
 	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
 	gtk_entry_set_activates_default(GTK_ENTRY(editor.name), TRUE);
