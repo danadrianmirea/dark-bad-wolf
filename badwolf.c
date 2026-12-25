@@ -1459,6 +1459,7 @@ main(int argc, char *argv[])
 	g_signal_connect(window->new_tab, "clicked", G_CALLBACK(new_tabCb_clicked), window);
 	g_signal_connect(window->notebook, "switch-page", G_CALLBACK(notebookCb_switch__page), window);
 
+	gtk_window_maximize(GTK_WINDOW(window->main_window));
 	gtk_widget_show(window->new_tab);
 	gtk_widget_show_all(window->main_window);
 
