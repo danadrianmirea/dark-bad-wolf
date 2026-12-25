@@ -1,0 +1,9 @@
+/badwolf
+/locale
+*.o
+*.mo
+
+/uri_test
+/content-filters.json
+*.log
+__pycache__/
