@@ -62,7 +62,6 @@ static void web_contextCb_download_started(WebKitWebContext *web_context,
 static gboolean locationCb_activate(GtkEntry *location, gpointer user_data);
 static void backCb_clicked(GtkButton *back, gpointer user_data);
 static void forwardCb_clicked(GtkButton *forward, gpointer user_data);
-static void printCb_clicked(GtkButton *forward, gpointer user_data);
 static gboolean SearchEntryCb_next__match(GtkSearchEntry *search, gpointer user_data);
 static gboolean SearchEntryCb_previous__match(GtkSearchEntry *search, gpointer user_data);
 static gboolean SearchEntryCb_search__changed(GtkSearchEntry *search, gpointer user_data);
@@ -492,17 +491,6 @@ forwardCb_clicked(GtkButton *forward, gpointer user_data)
 	webkit_web_view_go_forward(browser->webView);
 }
 
-static void
-printCb_clicked(GtkButton *print, gpointer user_data)
-{
-	(void)print;
-	struct Client *browser = (struct Client *)user_data;
-
-	WebKitPrintOperation *print_operation = webkit_print_operation_new(browser->webView);
-
-	webkit_print_operation_run_dialog(print_operation, GTK_WINDOW(browser->window->main_window));
-}
-
 static gboolean
 SearchEntryCb_next__match(GtkSearchEntry *search, gpointer user_data)
 {
@@ -590,10 +578,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	browser->location = gtk_entry_new();
 	gtk_widget_set_name(browser->location, "browser__location");
 
-	GtkWidget *print =
-	    gtk_button_new_from_icon_name("document-print-symbolic", GTK_ICON_SIZE_SMALL_TOOLBAR);
-	gtk_widget_set_name(browser->back, "browser__print");
-
 	browser->statusbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_set_name(browser->statusbar, "browser__statusbar");
 	browser->search = gtk_search_entry_new();
@@ -672,7 +656,6 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	GtkWidget *passwords = gtk_button_new_with_label("Passwords");
 	g_signal_connect_object(passwords, "clicked", G_CALLBACK(login_clicked), browser->webView, 0);
 	gtk_box_pack_start(GTK_BOX(browser->toolbar), passwords, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
-	gtk_box_pack_start(GTK_BOX(browser->toolbar), print, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
 
 	gtk_container_set_focus_child(GTK_CONTAINER(browser->box), browser->toolbar);
 	gtk_container_set_focus_child(GTK_CONTAINER(browser->toolbar), browser->location);
@@ -731,13 +714,9 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	/* signals for location entry widget */
 	g_signal_connect(browser->location, "activate", G_CALLBACK(locationCb_activate), browser);
 
-	/* signals for print button */
-	g_signal_connect(print, "clicked", G_CALLBACK(printCb_clicked), browser);
-	/* prevents GtkNotebook from spawning it's context-menu */
-	g_signal_connect(print, "button-press-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
-	g_signal_connect(print, "button-release-event", G_CALLBACK(widgetCb_drop_button3_event), NULL);
-
 	/* signals for WebView widget */
+	/* Suppress WebKit’s default dialog for page-initiated print requests. */
+	g_signal_connect(browser->webView, "print", G_CALLBACK(gtk_true), NULL);
 	g_signal_connect(browser->webView,
 	                 "web-process-terminated",
 	                 G_CALLBACK(WebViewCb_web_process_terminated),
@@ -894,12 +873,16 @@ browser_menu(struct Window *window)
 	window->downloads_menu = add_menu(view, _("_Downloads"));
 	badwolf_downloads_init(window);
 	GtkWidget *help = add_menu(bar, _("_Help"));
-	GtkWidget *new_item = gtk_menu_item_new_with_mnemonic(_("_New"));
+	GtkWidget *new_item = gtk_menu_item_new_with_mnemonic(_("_New Tab"));
+	GtkWidget *exit_item = gtk_menu_item_new_with_mnemonic(_("E_xit"));
 	GtkWidget *about = gtk_menu_item_new_with_mnemonic(_("_About"));
 
 	gtk_menu_shell_append(GTK_MENU_SHELL(file), new_item);
+	gtk_menu_shell_append(GTK_MENU_SHELL(file), gtk_separator_menu_item_new());
+	gtk_menu_shell_append(GTK_MENU_SHELL(file), exit_item);
 	gtk_menu_shell_append(GTK_MENU_SHELL(help), about);
 	g_signal_connect_swapped(new_item, "activate", G_CALLBACK(gtk_button_clicked), window->new_tab);
+	g_signal_connect_swapped(exit_item, "activate", G_CALLBACK(gtk_window_close), window->main_window);
 	g_signal_connect(bookmarks, "show", G_CALLBACK(populate_bookmarks), window);
 	g_signal_connect_swapped(about, "activate", G_CALLBACK(badwolf_about_dialog), window);
 	return bar;

@@ -102,10 +102,6 @@ commonCb_key_press_event(struct Window *window, GdkEvent *event, struct Client *
 			case GDK_KEY_0:
 				webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(browser->webView), 1);
 				return TRUE;
-			case GDK_KEY_p:
-				webkit_print_operation_run_dialog(webkit_print_operation_new(browser->webView),
-				                                  GTK_WINDOW(browser->window));
-				return TRUE;
 			}
 		}
 		else
