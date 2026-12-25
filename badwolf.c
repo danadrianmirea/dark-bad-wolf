@@ -1137,7 +1137,18 @@ bookmark_popup_label(GtkTreeViewColumn *column, GtkCellRenderer *renderer,
 	g_autofree gchar *url = NULL;
 	g_autofree gchar *title = NULL;
 	gtk_tree_model_get(model, row, 0, &url, 1, &title, -1);
-	g_object_set(renderer, "text", title && *title ? title : url, NULL);
+	const gchar *label = title && *title ? title : (url ? url : "");
+	g_autofree gchar *escaped_label = g_markup_escape_text(label, -1);
+	g_autofree gchar *markup = NULL;
+	if(title && *title && url && strcmp(title, url) != 0)
+	{
+		g_autofree gchar *escaped_url = g_markup_escape_text(url, -1);
+		markup = g_strdup_printf(
+		    "%s\n<span size=\"smaller\" foreground=\"#9a9a9a\">%s</span>", escaped_label, escaped_url);
+	}
+	else
+		markup = g_strdup(escaped_label);
+	g_object_set(renderer, "markup", markup, NULL);
 }
 
 static GtkWidget *
@@ -1161,6 +1172,8 @@ bookmark_toolbar(struct Window *window)
 	gtk_box_pack_end(GTK_BOX(bar->bar), bar->overflow, FALSE, FALSE, 0);
 	bar->popover = gtk_popover_new(bar->overflow);
 	gtk_popover_set_position(GTK_POPOVER(bar->popover), GTK_POS_BOTTOM);
+	/* Let GTK stretch the popover across the full browser window width. */
+	gtk_widget_set_hexpand(bar->popover, TRUE);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(bar->overflow), bar->popover);
 
 	GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -1171,8 +1184,9 @@ bookmark_toolbar(struct Window *window)
 	gtk_box_pack_start(GTK_BOX(panel), bar->search, FALSE, FALSE, 0);
 	GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 300);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 300);
+	gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 420);
+	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 320);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 640);
 	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
 	gtk_box_pack_start(GTK_BOX(panel), scroll, TRUE, TRUE, 0);
 
@@ -1184,7 +1198,8 @@ bookmark_toolbar(struct Window *window)
 	gtk_tree_view_set_tooltip_column(bar->list, 0);
 	gtk_tree_view_set_activate_on_single_click(bar->list, TRUE);
 	GtkCellRenderer *text = gtk_cell_renderer_text_new();
-	g_object_set(text, "ellipsize", PANGO_ELLIPSIZE_END, "ypad", 4, NULL);
+	g_object_set(
+	    text, "ellipsize", PANGO_ELLIPSIZE_END, "max-width-chars", 80, "ypad", 4, NULL);
 	GtkTreeViewColumn *column = gtk_tree_view_column_new();
 	gtk_tree_view_column_pack_start(column, text, TRUE);
 	gtk_tree_view_column_set_expand(column, TRUE);
