@@ -53,9 +53,18 @@ download_new_entry(WebKitDownload *webkit_download, struct Download *download)
 	gtk_box_pack_start(GTK_BOX(download->container), download->status, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(download->container), download->file_path, FALSE, FALSE, 0);
 
-	gtk_list_box_insert(GTK_LIST_BOX(download->window->downloads_tab), download->container, -1);
+	gtk_list_box_insert(GTK_LIST_BOX(download->window->downloads_list), download->container, -1);
 
 	gtk_widget_show_all(download->container);
+}
+
+static void
+show_download_row(GtkMenuItem *item, gpointer data)
+{
+	(void)item;
+	GtkWidget *row = GTK_WIDGET(data);
+	gtk_window_present(GTK_WINDOW(gtk_widget_get_toplevel(row)));
+	gtk_widget_grab_focus(row);
 }
 
 void
@@ -71,6 +80,14 @@ downloadCb_created_destination(WebKitDownload *webkit_download,
 	    "<a href=\"%s\">%s</a>", destination, webkit_uri_for_display(destination));
 
 	gtk_label_set_markup(GTK_LABEL(download->file_path), markup);
+	g_autoptr(GFile) file = g_file_new_for_uri(destination);
+	g_autofree gchar *name = g_file_get_basename(file);
+	GtkWidget *item = gtk_menu_item_new_with_label(name);
+	gtk_widget_set_tooltip_text(item, gtk_label_get_text(GTK_LABEL(download->file_path)));
+	GtkWidget *row = gtk_widget_get_parent(download->container);
+	g_signal_connect_object(item, "activate", G_CALLBACK(show_download_row), row, 0);
+	gtk_menu_shell_append(GTK_MENU_SHELL(download->window->downloads_menu), item);
+	gtk_widget_show_all(item);
 	g_free(markup);
 }
 
@@ -176,47 +193,27 @@ downloadCb_received_data(WebKitDownload *webkit_download, guint64 data_lenght, g
 	g_free(format_size);
 }
 
-GtkWidget *
-badwolf_downloads_tab_new()
-{
-	return gtk_list_box_new();
-}
-
 void
-badwolf_downloads_tab_attach(struct Window *window)
+badwolf_downloads_init(struct Window *window)
 {
-	GtkWidget *scrolled_window = gtk_scrolled_window_new(NULL, NULL);
-	gtk_widget_set_name(scrolled_window, "browser__scrollwin_downloads");
-	gtk_container_add(GTK_CONTAINER(scrolled_window), window->downloads_tab);
-	gtk_notebook_insert_page(GTK_NOTEBOOK(window->notebook), scrolled_window, NULL, 0);
+	/* Keep the list alive when the dialog is dismissed during a transfer. */
+	GtkWidget *dialog = gtk_dialog_new_with_buttons(_("Downloads"), GTK_WINDOW(window->main_window),
+	    GTK_DIALOG_DESTROY_WITH_PARENT, _("_Close"), GTK_RESPONSE_CLOSE, NULL);
+	gtk_window_set_default_size(GTK_WINDOW(dialog), 720, 360);
+	g_signal_connect(dialog, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
+	g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_hide), dialog);
 
-	gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(window->notebook), scrolled_window, TRUE);
+	GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+	gtk_widget_set_name(scroll, "browser__scrollwin_downloads");
+	window->downloads_list = gtk_list_box_new();
+	GtkWidget *empty = gtk_label_new(_("No downloads this session"));
+	gtk_widget_show(empty);
+	gtk_list_box_set_placeholder(GTK_LIST_BOX(window->downloads_list), empty);
+	gtk_container_add(GTK_CONTAINER(scroll), window->downloads_list);
+	gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), scroll, TRUE, TRUE, 0);
+	gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
 
-	GtkWidget *tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_name(tab_box, "browser__tabbox");
-	GtkWidget *icon = gtk_image_new_from_icon_name("emblem-downloads", GTK_ICON_SIZE_SMALL_TOOLBAR);
-	gtk_widget_set_name(icon, "browser__tabbox__icon");
-	GtkWidget *label = gtk_label_new(_("Badwolf Downloads"));
-	gtk_widget_set_name(label, "browser__tabbox__label");
-
-#ifdef BADWOLF_TAB_BOX_WIDTH
-	gtk_widget_set_size_request(label, BADWOLF_TAB_BOX_WIDTH, -1);
-#endif
-#ifdef BADWOLF_TAB_LABEL_CHARWIDTH
-	gtk_label_set_width_chars(GTK_LABEL(label), BADWOLF_TAB_LABEL_CHARWIDTH);
-#endif
-	gtk_widget_set_hexpand(tab_box, BADWOLF_TAB_HEXPAND);
-
-	gtk_label_set_ellipsize(GTK_LABEL(label), BADWOLF_TAB_LABEL_ELLIPSIZE);
-	gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
-
-	gtk_box_pack_start(GTK_BOX(tab_box), icon, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(tab_box), label, TRUE, TRUE, 0);
-
-	gtk_widget_set_tooltip_text(tab_box, _("Badwolf Downloads"));
-	gtk_notebook_set_tab_label(GTK_NOTEBOOK(window->notebook), scrolled_window, tab_box);
-	gtk_notebook_set_menu_label_text(
-	    GTK_NOTEBOOK(window->notebook), scrolled_window, _("Badwolf Downloads"));
-
-	gtk_widget_show_all(tab_box);
+	GtkWidget *show = gtk_menu_item_new_with_mnemonic(_("_Show All Downloads"));
+	gtk_menu_shell_append(GTK_MENU_SHELL(window->downloads_menu), show);
+	g_signal_connect_object(show, "activate", G_CALLBACK(gtk_window_present), dialog, G_CONNECT_SWAPPED);
 }

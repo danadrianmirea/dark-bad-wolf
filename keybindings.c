@@ -32,7 +32,7 @@ badwolf_about_dialog(struct Window *window)
 
 	comments = g_strdup_printf(_("A lightweight, privacy-focused browser based on Badwolf and WebKitGTK.\n\n"
 	                             "This edition adds a dark theme, a password manager and a menu bar.\n"
-	                             "Use Ctrl+D or the star to save a page, then open it from Bookmarks.\n\n"
+	                             "Use Ctrl+D or the star to save a page, then open it from View → Bookmarks.\n\n"
 	                             "Runtime WebKit version: %d.%d.%d"),
 	                           webkit_get_major_version(),
 	                           webkit_get_minor_version(),

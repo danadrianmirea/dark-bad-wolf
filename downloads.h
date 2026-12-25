@@ -24,5 +24,4 @@ gboolean downloadCb_decide_destination(WebKitDownload *download,
 void downloadCb_failed(WebKitDownload *webkit_download, GError *error, gpointer user_data);
 void downloadCb_finished(WebKitDownload *download, gpointer user_data);
 void downloadCb_received_data(WebKitDownload *download, guint64 data_lenght, gpointer user_data);
-GtkWidget *badwolf_downloads_tab_new();
-void badwolf_downloads_tab_attach(struct Window *window);
+void badwolf_downloads_init(struct Window *window);

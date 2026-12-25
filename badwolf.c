@@ -81,7 +81,10 @@ WebViewCb_close(WebKitWebView *webView, gpointer user_data)
 	(void)webView;
 	struct Client *browser = (struct Client *)user_data;
 
+	struct Window *window = browser->window;
 	gtk_widget_destroy(browser->box);
+	if(gtk_notebook_get_n_pages(GTK_NOTEBOOK(window->notebook)) == 0)
+		badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, NULL, NULL), TRUE);
 
 	free(browser);
 
@@ -134,37 +137,9 @@ WebViewCb_notify__uri(WebKitWebView *webView, GParamSpec *pspec, gpointer user_d
 	return TRUE;
 }
 
-static char *
-fmt_context_id(uint64_t num, char *out)
-{
-	const char alpha_digits[27] = {" ABCDEFGHIJKLMNOPQRSTUVWXYZ"};
-	char buf[66]                = {'\0'};
-	int i, len = 0;
-
-	// Get 0 = 'A' instead of 0 = '' and 1 = 'A'
-	num++;
-
-	buf[len++] = ' ';
-	buf[len++] = ':';
-	do
-	{
-		buf[len++] = alpha_digits[num % 26];
-	} while(num /= 26);
-
-	for(i = 0; len > 0; i++)
-		out[i] = buf[--len];
-
-	return out;
-}
-
 GtkWidget *
 badwolf_new_tab_box(const gchar *title, struct Client *browser)
 {
-	(void)browser;
-	char context_id_str[7] = "";
-
-	fmt_context_id(browser->context_id, context_id_str);
-
 	GtkWidget *tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_set_name(tab_box, "browser__tabbox");
 	GtkWidget *close =
@@ -172,8 +147,6 @@ badwolf_new_tab_box(const gchar *title, struct Client *browser)
 	gtk_widget_set_name(close, "browser__tabbox__close");
 	GtkWidget *label = gtk_label_new(title);
 	gtk_widget_set_name(label, "browser__tabbox__label");
-	GtkWidget *context_label = gtk_label_new(context_id_str);
-	gtk_widget_set_name(context_label, "browser__tabbox__context_label");
 	GtkWidget *playing =
 	    gtk_image_new_from_icon_name("audio-volume-high-symbolic", GTK_ICON_SIZE_SMALL_TOOLBAR);
 	gtk_widget_set_name(playing, "browser__tabbox__playing");
@@ -188,9 +161,7 @@ badwolf_new_tab_box(const gchar *title, struct Client *browser)
 
 	gtk_label_set_ellipsize(GTK_LABEL(label), BADWOLF_TAB_LABEL_ELLIPSIZE);
 	gtk_label_set_single_line_mode(GTK_LABEL(label), TRUE);
-	gtk_label_set_single_line_mode(GTK_LABEL(context_label), TRUE);
 
-	gtk_box_pack_start(GTK_BOX(tab_box), context_label, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(tab_box), playing, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(tab_box), label, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(tab_box), close, FALSE, FALSE, 0);
@@ -918,10 +889,10 @@ badwolf_new_tab(GtkNotebook *notebook, struct Client *browser, bool auto_switch)
 
 	gtk_widget_show_all(browser->box);
 
-	if(gtk_notebook_insert_page(notebook, browser->box, NULL, (current_page + 1)) == -1) return -1;
+	if(gtk_notebook_insert_page(notebook, browser->box, badwolf_new_tab_box(title, browser),
+	                            current_page + 1) == -1) return -1;
 
 	gtk_notebook_set_tab_reorderable(notebook, browser->box, TRUE);
-	gtk_notebook_set_tab_label(notebook, browser->box, badwolf_new_tab_box(title, browser));
 	gtk_notebook_set_menu_label_text(GTK_NOTEBOOK(notebook), browser->box, title);
 
 	gtk_widget_queue_draw(GTK_WIDGET(notebook));
@@ -1003,7 +974,10 @@ browser_menu(struct Window *window)
 {
 	GtkWidget *bar = gtk_menu_bar_new();
 	GtkWidget *file = add_menu(bar, _("_File"));
-	GtkWidget *bookmarks = add_menu(bar, _("_Bookmarks"));
+	GtkWidget *view = add_menu(bar, _("_View"));
+	GtkWidget *bookmarks = add_menu(view, _("_Bookmarks"));
+	window->downloads_menu = add_menu(view, _("_Downloads"));
+	badwolf_downloads_init(window);
 	GtkWidget *help = add_menu(bar, _("_Help"));
 	GtkWidget *new_item = gtk_menu_item_new_with_mnemonic(_("_New"));
 	GtkWidget *about = gtk_menu_item_new_with_mnemonic(_("_About"));
@@ -1033,7 +1007,11 @@ notebookCb_switch__page(GtkNotebook *notebook, GtkWidget *page, guint page_num, 
 	GtkWidget *label      = gtk_notebook_get_tab_label(notebook, page);
 
 	// TODO: Maybe find a better way to store the title
-	gtk_window_set_title(GTK_WINDOW(window->main_window), gtk_widget_get_tooltip_text(label));
+	if(label)
+	{
+		g_autofree gchar *title = gtk_widget_get_tooltip_text(label);
+		gtk_window_set_title(GTK_WINDOW(window->main_window), title);
+	}
 }
 
 void
@@ -1107,7 +1085,7 @@ storeCb_finish(WebKitUserContentFilterStore *store, GAsyncResult *result, gpoint
 int
 main(int argc, char *argv[])
 {
-	struct Window *window = &(struct Window){NULL, NULL, NULL, NULL, NULL, NULL};
+	struct Window *window = &(struct Window){0};
 	setlocale(LC_ALL, "");
 	bindtextdomain(PACKAGE, DATADIR "/locale");
 	bind_textdomain_codeset(PACKAGE, "UTF-8");
@@ -1138,7 +1116,6 @@ main(int argc, char *argv[])
 	window->main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	window->notebook    = gtk_notebook_new();
 	window->new_tab = gtk_button_new_from_icon_name("tab-new-symbolic", GTK_ICON_SIZE_SMALL_TOOLBAR);
-	window->downloads_tab   = badwolf_downloads_tab_new();
 	window->content_manager = webkit_user_content_manager_new();
 
 	gchar *contentFilterPath =
@@ -1205,7 +1182,6 @@ main(int argc, char *argv[])
 	gtk_container_add(GTK_CONTAINER(window->main_window), layout);
 	gtk_widget_queue_draw(window->notebook);
 
-	badwolf_downloads_tab_attach(window);
 
 	g_signal_connect(
 	    window->main_window, "key-press-event", G_CALLBACK(main_windowCb_key_press_event), window);
@@ -1223,7 +1199,7 @@ main(int argc, char *argv[])
 		for(int i = 1; i < argc; ++i)
 			badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, argv[i], NULL), FALSE);
 
-	gtk_notebook_set_current_page(GTK_NOTEBOOK(window->notebook), 1);
+	gtk_notebook_set_current_page(GTK_NOTEBOOK(window->notebook), 0);
 
 	gtk_main();
 

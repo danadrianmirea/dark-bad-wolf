@@ -13,7 +13,8 @@ struct Window
 	GtkWidget *main_window;
 	GtkWidget *notebook;
 	GtkWidget *new_tab;
-	GtkWidget *downloads_tab;
+	GtkWidget *downloads_list;
+	GtkWidget *downloads_menu;
 	WebKitUserContentManager *content_manager;
 	WebKitUserContentFilterStore *content_store;
 };
