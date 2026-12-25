@@ -12,6 +12,7 @@
 #include "uri.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <glib/gi18n.h>   /* _() and other internationalization/localization helpers */
 #include <libsoup/soup.h> /* soup* */
 #include <locale.h>       /* LC_* */
@@ -443,14 +444,14 @@ web_contextCb_download_started(WebKitWebContext *web_context,
                                gpointer user_data)
 {
 	(void)web_context;
-	struct Client *browser    = (struct Client *)user_data;
+	struct Window *window     = user_data;
 	struct Download *download = malloc(sizeof(struct Download));
 
 	assert(webkit_download);
 
 	if(download != NULL)
 	{
-		download->window = browser->window;
+		download->window = window;
 
 		download_new_entry(webkit_download, download);
 
@@ -570,14 +571,73 @@ widgetCb_drop_button3_event(GtkWidget *widget, GdkEvent *event, gpointer user_da
 	return ((GdkEventButton *)event)->button == 3;
 }
 
+static gchar *
+session_preferences_path(void)
+{
+	return g_build_filename(g_get_user_config_dir(), "badwolf", "session.ini", NULL);
+}
+
+static gboolean
+load_stay_signed_in(void)
+{
+	g_autofree gchar *path = session_preferences_path();
+	g_autoptr(GKeyFile) preferences = g_key_file_new();
+	g_autoptr(GError) error = NULL;
+	if(!g_key_file_load_from_file(preferences, path, G_KEY_FILE_NONE, &error))
+	{
+		if(g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT)) return TRUE;
+		g_warning("Could not read browsing session preferences: %s", error->message);
+		return FALSE;
+	}
+	gboolean enabled = g_key_file_get_boolean(preferences, "Browsing", "StaySignedIn", &error);
+	if(error) g_warning("Could not read Stay Signed In: %s", error->message);
+	return enabled;
+}
+
+static WebKitWebContext *
+create_browsing_context(struct Window *window, gboolean persistent)
+{
+	g_autoptr(WebKitWebsiteDataManager) manager = NULL;
+	g_autofree gchar *cookie_path = NULL;
+	if(persistent)
+	{
+		g_autofree gchar *data = g_build_filename(g_get_user_data_dir(), "badwolf", "webkit-profile", NULL);
+		g_autofree gchar *cache = g_build_filename(g_get_user_cache_dir(), "badwolf", "webkit-profile", NULL);
+		if(g_mkdir_with_parents(data, 0700) < 0 || g_mkdir_with_parents(cache, 0700) < 0)
+		{
+			g_warning("Could not create persistent WebKit profile: %s", g_strerror(errno));
+			return NULL;
+		}
+		manager = webkit_website_data_manager_new("base-data-directory", data,
+		                                         "base-cache-directory", cache, NULL);
+		cookie_path = g_build_filename(data, "cookies.sqlite", NULL);
+		webkit_cookie_manager_set_persistent_storage(webkit_website_data_manager_get_cookie_manager(manager),
+		                                             cookie_path, WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+	}
+	else manager = webkit_website_data_manager_new_ephemeral();
+
+	webkit_website_data_manager_set_itp_enabled(manager, TRUE);
+	WebKitWebContext *context = webkit_web_context_new_with_website_data_manager(manager);
+	webkit_web_context_set_sandbox_enabled(context, TRUE);
+	webkit_web_context_set_web_extensions_directory(context, web_extensions_directory);
+	g_signal_connect(context, "download-started", G_CALLBACK(web_contextCb_download_started), window);
+
+	const gchar *l10n = g_getenv("BADWOLF_L10N");
+	if(l10n)
+	{
+		g_auto(GStrv) languages = g_strsplit(l10n, ":", -1);
+		webkit_web_context_set_spell_checking_languages(context, (const gchar *const *)languages);
+		webkit_web_context_set_spell_checking_enabled(context, TRUE);
+	}
+	return context;
+}
+
 struct Client *
 new_browser(struct Window *window, const gchar *target_url, struct Client *old_browser)
 {
 	struct Client *browser = malloc(sizeof(struct Client));
 	target_url             = badwolf_ensure_uri_scheme(target_url, (old_browser == NULL));
-	char *badwolf_l10n     = NULL;
-
-	WebKitWebContext *web_context;
+	g_autoptr(WebKitWebContext) ephemeral_context = NULL;
 
 	if(browser == NULL) return NULL;
 
@@ -606,57 +666,17 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	browser->statuslabel = gtk_label_new(NULL);
 	gtk_widget_set_name(browser->statuslabel, "browser__statuslabel");
 
-	if(old_browser == NULL)
-	{
-		WebKitWebsiteDataManager *website_data_manager = webkit_website_data_manager_new_ephemeral();
-		webkit_website_data_manager_set_itp_enabled(website_data_manager, TRUE);
-
-		web_context = webkit_web_context_new_with_website_data_manager(website_data_manager);
-		g_object_unref(website_data_manager);
-		webkit_web_context_set_sandbox_enabled(web_context, TRUE);
-		webkit_web_context_set_process_model(web_context,
-		                                     WEBKIT_PROCESS_MODEL_MULTIPLE_SECONDARY_PROCESSES);
-		webkit_web_context_set_web_extensions_directory(web_context, web_extensions_directory);
-
-		g_signal_connect(G_OBJECT(web_context),
-		                 "download-started",
-		                 G_CALLBACK(web_contextCb_download_started),
-		                 browser);
-	}
-	else
-	{
-		web_context = webkit_web_view_get_context(old_browser->webView);
-	}
-
-	badwolf_l10n = getenv("BADWOLF_L10N");
-
-	if(badwolf_l10n != NULL)
-	{
-		gchar **languages = g_strsplit(badwolf_l10n, ":", -1);
-		webkit_web_context_set_spell_checking_languages(web_context, (const gchar *const *)languages);
-		g_strfreev(languages);
-
-		webkit_web_context_set_spell_checking_enabled(web_context, TRUE);
-	}
-
+	if(old_browser == NULL && !window->persistent_context)
+		ephemeral_context = create_browsing_context(window, FALSE);
 	WebKitSettings *settings = webkit_settings_new_with_settings(BADWOLF_WEBKIT_SETTINGS);
-
+	/* A related view inherits its parent’s WebKit context. */
 	browser->webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-	                                                "web-context",
-	                                                web_context,
-	                                                "related-view",
-	                                                old_browser == NULL ? NULL : old_browser->webView,
-	                                                "settings",
-	                                                settings,
-	                                                "user-content-manager",
-	                                                window->content_manager,
-	                                                NULL));
+	    old_browser ? "related-view" : "web-context",
+	    old_browser ? G_OBJECT(old_browser->webView) :
+	                  G_OBJECT(window->persistent_context ? window->persistent_context : ephemeral_context),
+	    "settings", settings, "user-content-manager", window->content_manager, NULL));
 	gtk_widget_set_name(GTK_WIDGET(browser->webView), "browser__webView");
 	autofill_attach(browser->webView);
-	if(old_browser == NULL)
-	{
-		g_object_unref(web_context);
-	}
 	g_object_unref(settings);
 
 	gtk_box_pack_start(
@@ -1152,6 +1172,37 @@ show_history(GtkMenuItem *item, gpointer data)
 		badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), TRUE);
 }
 
+static void
+toggle_stay_signed_in(GtkCheckMenuItem *item, gpointer data)
+{
+	struct Window *window = data;
+	gboolean enabled = gtk_check_menu_item_get_active(item);
+	if(enabled == window->stay_signed_in_preference) return;
+	g_autofree gchar *path = session_preferences_path();
+	g_autofree gchar *directory = g_path_get_dirname(path);
+	g_autoptr(GKeyFile) preferences = g_key_file_new();
+	g_key_file_set_boolean(preferences, "Browsing", "StaySignedIn", enabled);
+	gsize length;
+	g_autofree gchar *contents = g_key_file_to_data(preferences, &length, NULL);
+	g_autoptr(GError) error = NULL;
+	if(g_mkdir_with_parents(directory, 0700) < 0)
+		g_set_error_literal(&error, G_FILE_ERROR, g_file_error_from_errno(errno), g_strerror(errno));
+	else
+		g_file_set_contents_full(path, contents, (gssize)length, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error);
+
+	if(error)
+		gtk_check_menu_item_set_active(item, window->stay_signed_in_preference);
+	else
+		window->stay_signed_in_preference = enabled;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(window->main_window),
+	    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+	    error ? GTK_MESSAGE_ERROR : GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s",
+	    error ? error->message : _("Restart Dark Badwolf to apply Stay Signed In."));
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
 static GtkWidget *
 browser_menu(struct Window *window)
 {
@@ -1161,6 +1212,11 @@ browser_menu(struct Window *window)
 	GtkWidget *edit_item = gtk_menu_item_new_with_mnemonic(_("_Edit Bookmarks"));
 	gtk_menu_shell_append(GTK_MENU_SHELL(edit), edit_item);
 	g_signal_connect(edit_item, "activate", G_CALLBACK(edit_bookmarks), window);
+	GtkWidget *stay_signed_in = gtk_check_menu_item_new_with_mnemonic(_("Stay Signed _In"));
+	gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(stay_signed_in), window->stay_signed_in_preference);
+	gtk_widget_set_tooltip_text(stay_signed_in, _("Keep cookies and website data between launches. Changes apply after restart."));
+	gtk_menu_shell_append(GTK_MENU_SHELL(edit), stay_signed_in);
+	g_signal_connect(stay_signed_in, "toggled", G_CALLBACK(toggle_stay_signed_in), window);
 	GtkWidget *view = add_menu(bar, _("_View"));
 	GtkWidget *bookmarks = add_menu(view, _("_Bookmarks"));
 	window->downloads_menu = add_menu(view, _("_Downloads"));
@@ -1308,6 +1364,10 @@ main(int argc, char *argv[])
 	    g_build_filename(g_get_user_data_dir(), "badwolf", "webkit-web-extension", NULL);
 	fprintf(stderr, _("webkit-web-extension directory set to: %s\n"), web_extensions_directory);
 
+	window->stay_signed_in_preference = load_stay_signed_in();
+	if(window->stay_signed_in_preference)
+		window->persistent_context = create_browsing_context(window, TRUE);
+
 	bookmarks_completion_model = bookmarks_completion_init();
 	address_completion_model = bookmarks_address_suggestions_init(bookmarks_completion_model);
 
@@ -1413,6 +1473,7 @@ main(int argc, char *argv[])
 
 	gtk_main();
 
+	g_clear_object(&window->persistent_context);
 	bookmarks_address_suggestions_clear();
 	g_object_unref(bookmarks_completion_model);
 

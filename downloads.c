@@ -96,9 +96,9 @@ downloadCb_decide_destination(WebKitDownload *webkit_download,
                               gchar *suggested_filename,
                               gpointer user_data)
 {
-	struct Client *browser = (struct Client *)user_data;
+	struct Window *window = user_data;
 	gint chooser_response;
-	GtkWindow *parent_window = GTK_WINDOW(browser->window->main_window);
+	GtkWindow *parent_window = GTK_WINDOW(window->main_window);
 
 	GtkFileChooserNative *file_dialog =
 	    gtk_file_chooser_native_new(NULL, parent_window, GTK_FILE_CHOOSER_ACTION_SAVE, NULL, NULL);
