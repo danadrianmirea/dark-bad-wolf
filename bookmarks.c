@@ -61,7 +61,17 @@ load_xpath_results(GtkListStore *list_store, xmlNodeSetPtr nodes)
 		if(nodes->nodeTab[i])
 		{
 			xmlChar *url = xmlXPathCastNodeToString(nodes->nodeTab[i]);
-			gtk_list_store_insert_with_values(list_store, &iter, -1, 0, url, -1);
+			xmlChar *title = NULL;
+			for(xmlNodePtr child = nodes->nodeTab[i]->parent->children; child; child = child->next)
+			{
+				if(child->type == XML_ELEMENT_NODE && xmlStrEqual(child->name, BAD_CAST "title"))
+				{
+					title = xmlNodeGetContent(child);
+					break;
+				}
+			}
+			gtk_list_store_insert_with_values(list_store, &iter, -1, 0, url, 1, title, -1);
+			xmlFree(title);
 			xmlFree(url);
 		}
 }
@@ -74,7 +84,7 @@ bookmarks_completion_init()
 	xmlDocPtr doc  = NULL;
 	xmlXPathContextPtr xpathCtx = NULL;
 	xmlXPathObjectPtr xpathObj  = NULL;
-	GtkListStore *list_store    = gtk_list_store_new(1, G_TYPE_STRING);
+	GtkListStore *list_store    = gtk_list_store_new(2, G_TYPE_STRING, G_TYPE_STRING);
 
 	if(access(filename, R_OK) != 0)
 	{
@@ -213,7 +223,7 @@ done:
 	xmlFree(data);
 	if(doc) xmlFreeDoc(doc);
 	if(ok && !contains_uri(model, uri))
-		gtk_list_store_insert_with_values(GTK_LIST_STORE(model), NULL, -1, 0, uri, -1);
+		gtk_list_store_insert_with_values(GTK_LIST_STORE(model), NULL, -1, 0, uri, 1, title, -1);
 	return ok;
 }
 

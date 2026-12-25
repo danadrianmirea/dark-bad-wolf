@@ -944,6 +944,78 @@ new_tabCb_clicked(GtkButton *new_tab, gpointer user_data)
 	badwolf_new_tab(GTK_NOTEBOOK(window->notebook), browser, TRUE);
 }
 
+static GtkWidget *
+add_menu(GtkWidget *bar, const gchar *name)
+{
+	GtkWidget *item = gtk_menu_item_new_with_mnemonic(name);
+	GtkWidget *menu = gtk_menu_new();
+	gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), menu);
+	gtk_menu_shell_append(GTK_MENU_SHELL(bar), item);
+	return menu;
+}
+
+static void
+open_bookmark(GtkMenuItem *item, gpointer data)
+{
+	struct Window *window = data;
+	const gchar *uri = g_object_get_data(G_OBJECT(item), "uri");
+	badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), TRUE);
+}
+
+static void
+populate_bookmarks(GtkWidget *menu, gpointer data)
+{
+	/* Use the completion model so saves appear on the next menu opening. */
+	GList *items = gtk_container_get_children(GTK_CONTAINER(menu));
+	for(GList *item = items; item; item = item->next)
+		gtk_widget_destroy(item->data);
+	g_list_free(items);
+
+	GtkTreeIter iter;
+	GtkTreeModel *model = bookmarks_completion_model;
+	if(!gtk_tree_model_get_iter_first(model, &iter))
+	{
+		GtkWidget *empty = gtk_menu_item_new_with_label(_("No bookmarks yet"));
+		gtk_widget_set_sensitive(empty, FALSE);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), empty);
+		gtk_widget_show(empty);
+		return;
+	}
+	do
+	{
+		gchar *uri = NULL;
+		g_autofree gchar *title = NULL;
+		gtk_tree_model_get(model, &iter, 0, &uri, 1, &title, -1);
+		GtkWidget *item = gtk_menu_item_new_with_label(title && *title ? title : uri);
+		GtkLabel *label = GTK_LABEL(gtk_bin_get_child(GTK_BIN(item)));
+		gtk_label_set_max_width_chars(label, 60);
+		gtk_label_set_ellipsize(label, PANGO_ELLIPSIZE_END);
+		gtk_widget_set_tooltip_text(item, uri);
+		g_object_set_data_full(G_OBJECT(item), "uri", uri, g_free);
+		g_signal_connect(item, "activate", G_CALLBACK(open_bookmark), data);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+		gtk_widget_show_all(item);
+	} while(gtk_tree_model_iter_next(model, &iter));
+}
+
+static GtkWidget *
+browser_menu(struct Window *window)
+{
+	GtkWidget *bar = gtk_menu_bar_new();
+	GtkWidget *file = add_menu(bar, _("_File"));
+	GtkWidget *bookmarks = add_menu(bar, _("_Bookmarks"));
+	GtkWidget *help = add_menu(bar, _("_Help"));
+	GtkWidget *new_item = gtk_menu_item_new_with_mnemonic(_("_New"));
+	GtkWidget *about = gtk_menu_item_new_with_mnemonic(_("_About"));
+
+	gtk_menu_shell_append(GTK_MENU_SHELL(file), new_item);
+	gtk_menu_shell_append(GTK_MENU_SHELL(help), about);
+	g_signal_connect_swapped(new_item, "activate", G_CALLBACK(gtk_button_clicked), window->new_tab);
+	g_signal_connect(bookmarks, "show", G_CALLBACK(populate_bookmarks), window);
+	g_signal_connect_swapped(about, "activate", G_CALLBACK(badwolf_about_dialog), window);
+	return bar;
+}
+
 static void
 closeCb_clicked(GtkButton *close, gpointer user_data)
 {
@@ -1042,9 +1114,10 @@ main(int argc, char *argv[])
 	textdomain(PACKAGE);
 
 	gtk_init(&argc, &argv);
+	g_set_application_name("Dark Badwolf");
 	g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", TRUE, NULL);
 
-	fprintf(stderr, _("Running Badwolf version: %s\n"), version);
+	fprintf(stderr, _("Running Dark Badwolf version: %s\n"), version);
 	fprintf(stderr,
 	        _("Buildtime WebKit version: %d.%d.%d\n"),
 	        WEBKIT_MAJOR_VERSION,
@@ -1126,7 +1199,10 @@ main(int argc, char *argv[])
 	gtk_notebook_set_tab_pos(GTK_NOTEBOOK(window->notebook), BADWOLF_TAB_POSITION);
 	gtk_notebook_popup_enable(GTK_NOTEBOOK(window->notebook));
 
-	gtk_container_add(GTK_CONTAINER(window->main_window), window->notebook);
+	GtkWidget *layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_pack_start(GTK_BOX(layout), browser_menu(window), FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(layout), window->notebook, TRUE, TRUE, 0);
+	gtk_container_add(GTK_CONTAINER(window->main_window), layout);
 	gtk_widget_queue_draw(window->notebook);
 
 	badwolf_downloads_tab_attach(window);

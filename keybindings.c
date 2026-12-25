@@ -16,20 +16,23 @@ about_dialogCb_activate_link(GtkAboutDialog *about_dialog, gchar *uri, gpointer 
 
 	badwolf_new_tab(GTK_NOTEBOOK(window->notebook), new_browser(window, uri, NULL), FALSE);
 
-	gtk_widget_destroy(GTK_WIDGET(about_dialog));
+	gtk_dialog_response(GTK_DIALOG(about_dialog), GTK_RESPONSE_CLOSE);
 
 	return TRUE;
 }
 
-static void
-badwolf_about_dialog(GtkWindow *main_window, gpointer user_data)
+void
+badwolf_about_dialog(struct Window *window)
 {
-	struct Window *window   = (struct Window *)user_data;
+	GtkWindow *main_window = GTK_WINDOW(window->main_window);
 	GtkWidget *about_dialog = gtk_about_dialog_new();
 
-	char *comments = NULL;
+	gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(about_dialog), "DarkGo Badolf");
+	g_autofree char *comments = NULL;
 
-	comments = g_strdup_printf(_("Minimalist and privacy-oriented web browser based on WebKitGTK\n"
+	comments = g_strdup_printf(_("A lightweight, privacy-focused browser based on Badwolf and WebKitGTK.\n\n"
+	                             "This edition adds a dark theme, a password manager and a menu bar.\n"
+	                             "Use Ctrl+D or the star to save a page, then open it from Bookmarks.\n\n"
 	                             "Runtime WebKit version: %d.%d.%d"),
 	                           webkit_get_major_version(),
 	                           webkit_get_minor_version(),
@@ -151,7 +154,7 @@ commonCb_key_press_event(struct Window *window, GdkEvent *event, struct Client *
 	{
 		switch(((GdkEventKey *)event)->keyval)
 		{
-		case GDK_KEY_F1: badwolf_about_dialog(GTK_WINDOW(window->main_window), window); return TRUE;
+		case GDK_KEY_F1: badwolf_about_dialog(window); return TRUE;
 		}
 	}
 
