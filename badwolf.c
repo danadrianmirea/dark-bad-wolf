@@ -759,6 +759,9 @@ new_browser(struct Window *window, const gchar *target_url, struct Client *old_b
 	                   TRUE,
 	                   TRUE,
 	                   BADWOLF_TOOLBAR_PADDING);
+	GtkWidget *bookmark = bookmark_button_new(bookmarks_completion_model, GTK_WIDGET(browser->webView));
+	g_object_set_data(G_OBJECT(browser->box), "bookmark-button", bookmark);
+	gtk_box_pack_start(GTK_BOX(browser->toolbar), bookmark, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
 	GtkWidget *passwords = gtk_button_new_with_label("Passwords");
 	g_signal_connect_object(passwords, "clicked", G_CALLBACK(login_clicked), browser->webView, 0);
 	gtk_box_pack_start(GTK_BOX(browser->toolbar), passwords, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
@@ -1058,7 +1061,6 @@ main(int argc, char *argv[])
 	fprintf(stderr, _("webkit-web-extension directory set to: %s\n"), web_extensions_directory);
 
 	bookmarks_completion_model = bookmarks_completion_init();
-	g_object_ref(bookmarks_completion_model);
 
 	window->main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	window->notebook    = gtk_notebook_new();

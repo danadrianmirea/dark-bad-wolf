@@ -186,6 +186,19 @@ main_windowCb_key_press_event(GtkWidget *widget, GdkEvent *event, gpointer user_
 	(void)widget;
 	struct Window *window = (struct Window *)user_data;
 
+	GdkEventKey *key = (GdkEventKey *)event;
+	if(key->keyval == GDK_KEY_d && (key->state & gtk_accelerator_get_default_mod_mask()) == GDK_CONTROL_MASK)
+	{
+		GtkNotebook *tabs = GTK_NOTEBOOK(window->notebook);
+		GtkWidget *page = gtk_notebook_get_nth_page(tabs, gtk_notebook_get_current_page(tabs));
+		GtkButton *button = page ? g_object_get_data(G_OBJECT(page), "bookmark-button") : NULL;
+		if(button)
+		{
+			gtk_button_clicked(button);
+			return TRUE;
+		}
+	}
+
 	if(commonCb_key_press_event(window, event, NULL)) return TRUE;
 
 	return FALSE;
