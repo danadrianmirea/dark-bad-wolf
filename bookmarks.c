@@ -292,6 +292,89 @@ done:
 	return ok;
 }
 
+gboolean
+bookmarks_remove(GtkTreeModel *model, const gchar *uri, GError **error)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "badwolf", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "bookmarks.xbel", NULL);
+	g_autofree gchar *target = NULL;
+	xmlDocPtr doc = NULL;
+	xmlChar *data = NULL;
+	int length = 0, fd = -1;
+	gboolean ok = FALSE;
+
+	if(g_mkdir_with_parents(dir, 0700) < 0 || (fd = open(dir, O_RDONLY)) < 0 ||
+	   flock(fd, LOCK_EX) < 0)
+	{
+		g_set_error_literal(error, G_FILE_ERROR, g_file_error_from_errno(errno), g_strerror(errno));
+		goto done;
+	}
+
+	if(g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+	{
+		target = realpath(path, NULL);
+		if(!target) goto invalid;
+	}
+	const gchar *file = target ? target : path;
+	if(access(file, F_OK) != 0) goto invalid;
+	doc = xmlReadFile(file, NULL, XML_PARSE_NONET);
+	xmlNodePtr root = doc ? xmlDocGetRootElement(doc) : NULL;
+	if(!root || !xmlStrEqual(root->name, BAD_CAST "xbel")) goto invalid;
+
+	xmlXPathContextPtr ctx = xmlXPathNewContext(doc);
+	xmlXPathObjectPtr urls = ctx ? xmlXPathEvalExpression(BAD_CAST "//bookmark/@href", ctx) : NULL;
+	xmlNodeSetPtr nodes = urls ? urls->nodesetval : NULL;
+	xmlNodePtr entry = NULL;
+	int matches = 0;
+	for(int i = 0; nodes && i < nodes->nodeNr; i++)
+	{
+		xmlChar *value = xmlNodeGetContent(nodes->nodeTab[i]);
+		if(xmlStrEqual(value, BAD_CAST uri))
+		{
+			entry = nodes->nodeTab[i]->parent;
+			matches++;
+		}
+		xmlFree(value);
+	}
+	location_completion_cleanup(urls, ctx, NULL);
+	if(matches != 1)
+	{
+		g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+		    _("This bookmark is missing, duplicated, or stored in an included file."));
+		goto done;
+	}
+
+	xmlUnlinkNode(entry);
+	xmlFreeNode(entry);
+	xmlDocDumpFormatMemoryEnc(doc, &data, &length, "UTF-8", 1);
+	if(!data || length <= 0) goto invalid;
+	ok = g_file_set_contents_full(file, (char *)data, length, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
+	goto done;
+
+invalid:
+	g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED, _("Cannot safely update %s"), path);
+done:
+	if(fd >= 0) close(fd);
+	xmlFree(data);
+	if(doc) xmlFreeDoc(doc);
+	if(ok)
+	{
+		GtkTreeIter row;
+		for(gboolean valid = gtk_tree_model_get_iter_first(model, &row); valid;
+		    valid = gtk_tree_model_iter_next(model, &row))
+		{
+			g_autofree gchar *value = NULL;
+			gtk_tree_model_get(model, &row, 0, &value, -1);
+			if(g_strcmp0(value, uri) == 0)
+			{
+				gtk_list_store_remove(GTK_LIST_STORE(model), &row);
+				break;
+			}
+		}
+	}
+	return ok;
+}
+
 static void
 refresh_star(GtkWidget *button)
 {
@@ -373,6 +456,7 @@ bookmark_button_new(GtkTreeModel *model, GtkWidget *view)
 	g_signal_connect(button, "clicked", G_CALLBACK(bookmark_clicked), NULL);
 	g_signal_connect_object(view, "notify::uri", G_CALLBACK(refresh_star), button, G_CONNECT_SWAPPED);
 	g_signal_connect_object(model, "row-inserted", G_CALLBACK(refresh_star), button, G_CONNECT_SWAPPED);
+	g_signal_connect_object(model, "row-deleted", G_CALLBACK(refresh_star), button, G_CONNECT_SWAPPED);
 	g_signal_connect_object(model, "row-changed", G_CALLBACK(bookmark_row_changed), button, 0);
 	refresh_star(button);
 	return button;
@@ -576,6 +660,7 @@ bookmarks_address_suggestions_init(GtkTreeModel *bookmarks)
 	address_suggestions = gtk_list_store_new(2, G_TYPE_STRING, G_TYPE_STRING);
 	g_signal_connect(bookmarks, "row-changed", G_CALLBACK(queue_suggestion_refresh), NULL);
 	g_signal_connect(bookmarks, "row-inserted", G_CALLBACK(queue_suggestion_refresh), NULL);
+	g_signal_connect(bookmarks, "row-deleted", G_CALLBACK(queue_suggestion_refresh), NULL);
 	refresh_address_suggestions(NULL);
 	return GTK_TREE_MODEL(address_suggestions);
 }

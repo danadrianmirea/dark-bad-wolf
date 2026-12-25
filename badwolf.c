@@ -952,6 +952,67 @@ bookmark_matches(GtkTreeModel *model, GtkTreeIter *row, gpointer data)
 }
 
 static void
+delete_bookmark(GtkMenuItem *item, gpointer data)
+{
+	(void)item;
+	struct BookmarkBar *bar = data;
+	const gchar *uri = g_object_get_data(G_OBJECT(item), "uri");
+	g_autoptr(GError) error = NULL;
+	if(bookmarks_remove(bookmarks_completion_model, uri, &error)) return;
+	GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(bar->window->main_window),
+	    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+	    "%s", error->message);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+	gtk_dialog_run(GTK_DIALOG(dialog));
+	gtk_widget_destroy(dialog);
+}
+
+static void
+show_bookmark_context_menu(struct BookmarkBar *bar, const gchar *uri, GdkEvent *event)
+{
+	GtkWidget *menu = gtk_menu_new();
+	GtkWidget *delete = gtk_menu_item_new_with_label(_("Delete"));
+	g_object_set_data_full(G_OBJECT(delete), "uri", g_strdup(uri), g_free);
+	g_signal_connect(delete, "activate", G_CALLBACK(delete_bookmark), bar);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), delete);
+	/* GTK emits deactivate before activate, so destroy only after selection-done. */
+	g_signal_connect(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), NULL);
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_pointer(GTK_MENU(menu), event);
+}
+
+static gboolean
+bookmark_button_button_press(GtkWidget *widget, GdkEventButton *event, gpointer data)
+{
+	if(event->type != GDK_BUTTON_PRESS || event->button != 3) return FALSE;
+	const gchar *uri = g_object_get_data(G_OBJECT(widget), "uri");
+	if(!uri) return FALSE;
+	show_bookmark_context_menu(data, uri, (GdkEvent *)event);
+	return TRUE;
+}
+
+static gboolean
+bookmark_list_button_press(GtkWidget *widget, GdkEventButton *event, gpointer data)
+{
+	struct BookmarkBar *bar = data;
+	if(event->type != GDK_BUTTON_PRESS || event->button != 3) return FALSE;
+	GtkTreePath *path = NULL;
+	if(!gtk_tree_view_get_path_at_pos(
+	       GTK_TREE_VIEW(widget), (gint)event->x, (gint)event->y, &path, NULL, NULL, NULL))
+		return FALSE;
+	GtkTreeModel *model = GTK_TREE_MODEL(bar->filter);
+	GtkTreeIter row;
+	if(gtk_tree_model_get_iter(model, &row, path))
+	{
+		g_autofree gchar *uri = NULL;
+		gtk_tree_model_get(model, &row, 0, &uri, -1);
+		if(uri) show_bookmark_context_menu(bar, uri, (GdkEvent *)event);
+	}
+	gtk_tree_path_free(path);
+	return TRUE;
+}
+
+static void
 populate_bookmark_toolbar(struct BookmarkBar *bar)
 {
 	GList *items = gtk_container_get_children(GTK_CONTAINER(bar->buttons));
@@ -980,6 +1041,7 @@ populate_bookmark_toolbar(struct BookmarkBar *bar)
 		gtk_widget_set_tooltip_text(button, uri);
 		g_object_set_data_full(G_OBJECT(button), "uri", uri, g_free);
 		g_signal_connect(button, "clicked", G_CALLBACK(open_bookmark), bar->window);
+		g_signal_connect(button, "button-press-event", G_CALLBACK(bookmark_button_button_press), bar);
 		gtk_box_pack_start(GTK_BOX(bar->buttons), button, FALSE, FALSE, 0);
 		gtk_widget_show_all(button);
 	}
@@ -1135,9 +1197,12 @@ bookmark_toolbar(struct Window *window)
 	g_signal_connect(bar->search, "changed", G_CALLBACK(search_bookmarks), bar);
 	g_signal_connect(bar->search, "activate", G_CALLBACK(activate_bookmark_search), bar);
 	g_signal_connect(bar->list, "row-activated", G_CALLBACK(activate_bookmark_row), bar);
+	g_signal_connect(bar->list, "button-press-event", G_CALLBACK(bookmark_list_button_press), bar);
 	g_signal_connect_object(bookmarks_completion_model, "row-inserted",
 	                        G_CALLBACK(bookmark_toolbar_changed), bar->bar, G_CONNECT_SWAPPED);
 	g_signal_connect_object(bookmarks_completion_model, "row-changed",
+	                        G_CALLBACK(bookmark_toolbar_changed), bar->bar, G_CONNECT_SWAPPED);
+	g_signal_connect_object(bookmarks_completion_model, "row-deleted",
 	                        G_CALLBACK(bookmark_toolbar_changed), bar->bar, G_CONNECT_SWAPPED);
 	gtk_widget_show_all(panel);
 	gtk_widget_show_all(viewport);
