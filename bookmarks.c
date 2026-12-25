@@ -301,21 +301,30 @@ bookmark_clicked(GtkWidget *button, gpointer unused)
 	gtk_entry_set_text(GTK_ENTRY(name), title && *title ? title : uri);
 	gtk_entry_set_activates_default(GTK_ENTRY(name), TRUE);
 	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
-	GtkWidget *address = gtk_label_new(uri);
-	gtk_label_set_ellipsize(GTK_LABEL(address), PANGO_ELLIPSIZE_MIDDLE);
-	gtk_label_set_selectable(GTK_LABEL(address), TRUE);
+	GtkWidget *address = gtk_entry_new();
+	gtk_entry_set_text(GTK_ENTRY(address), uri);
+	gtk_entry_set_input_purpose(GTK_ENTRY(address), GTK_INPUT_PURPOSE_URL);
+	gtk_entry_set_activates_default(GTK_ENTRY(address), TRUE);
+	GtkWidget *name_label = gtk_label_new_with_mnemonic(_("_Name"));
+	GtkWidget *url_label = gtk_label_new_with_mnemonic(_("_URL"));
+	gtk_label_set_mnemonic_widget(GTK_LABEL(name_label), name);
+	gtk_label_set_mnemonic_widget(GTK_LABEL(url_label), address);
 	gtk_widget_set_size_request(name, 380, -1);
+	gtk_container_add(GTK_CONTAINER(box), name_label);
 	gtk_container_add(GTK_CONTAINER(box), name);
+	gtk_container_add(GTK_CONTAINER(box), url_label);
 	gtk_container_add(GTK_CONTAINER(box), address);
 	gtk_widget_show_all(dialog);
 	gtk_widget_grab_focus(name);
 	if(gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
 	{
 		g_autoptr(GError) error = NULL;
-		if(!save_bookmark(model, uri, gtk_entry_get_text(GTK_ENTRY(name)), NULL, NULL, &error))
+		if(!save_bookmark(model, gtk_entry_get_text(GTK_ENTRY(address)),
+		                  gtk_entry_get_text(GTK_ENTRY(name)), NULL, NULL, &error))
 		{
 			GtkWidget *message = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL,
 			    GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", error->message);
+			gtk_dialog_set_default_response(GTK_DIALOG(message), GTK_RESPONSE_CLOSE);
 			gtk_dialog_run(GTK_DIALOG(message));
 			gtk_widget_destroy(message);
 		}
@@ -381,6 +390,9 @@ bookmarks_edit(GtkWindow *parent, GtkTreeModel *model)
 	gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(combo), renderer, TRUE);
 	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(combo), renderer, "text", 0);
 	struct BookmarkEditor editor = {gtk_entry_new(), gtk_entry_new()};
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+	gtk_entry_set_activates_default(GTK_ENTRY(editor.name), TRUE);
+	gtk_entry_set_activates_default(GTK_ENTRY(editor.url), TRUE);
 	GtkWidget *name_label = gtk_label_new_with_mnemonic(_("_Name"));
 	GtkWidget *url_label = gtk_label_new_with_mnemonic(_("_URL"));
 	gtk_label_set_mnemonic_widget(GTK_LABEL(name_label), editor.name);
@@ -400,6 +412,7 @@ bookmarks_edit(GtkWindow *parent, GtkTreeModel *model)
 	{
 		gtk_widget_set_sensitive(box, FALSE);
 		gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, FALSE);
+		gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
 		gtk_label_set_text(GTK_LABEL(status), _("No bookmarks yet"));
 	}
 	gtk_widget_show_all(dialog);

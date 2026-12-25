@@ -200,6 +200,7 @@ badwolf_downloads_init(struct Window *window)
 	GtkWidget *dialog = gtk_dialog_new_with_buttons(_("Downloads"), GTK_WINDOW(window->main_window),
 	    GTK_DIALOG_DESTROY_WITH_PARENT, _("_Close"), GTK_RESPONSE_CLOSE, NULL);
 	gtk_window_set_default_size(GTK_WINDOW(dialog), 720, 360);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
 	g_signal_connect(dialog, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
 	g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_hide), dialog);
 

@@ -53,6 +53,7 @@ badwolf_about_dialog(struct Window *window)
 
 	g_signal_connect(about_dialog, "activate-link", G_CALLBACK(about_dialogCb_activate_link), window);
 
+	gtk_dialog_set_default_response(GTK_DIALOG(about_dialog), GTK_RESPONSE_CANCEL);
 	(void)gtk_dialog_run(GTK_DIALOG(about_dialog));
 	gtk_widget_destroy(about_dialog);
 }
@@ -110,7 +111,7 @@ commonCb_key_press_event(struct Window *window, GdkEvent *event, struct Client *
 			{
 			case GDK_KEY_Page_Down: gtk_notebook_next_page(notebook); return TRUE;
 			case GDK_KEY_Page_Up: gtk_notebook_prev_page(notebook); return TRUE;
-			case GDK_KEY_t: badwolf_new_tab(notebook, new_browser(window, NULL, NULL), TRUE); return TRUE;
+			case GDK_KEY_t: gtk_button_clicked(GTK_BUTTON(window->new_tab)); return TRUE;
 			}
 		}
 	}

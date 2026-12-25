@@ -9,6 +9,7 @@ static void login_notice(GtkWindow *parent, const char *text)
 {
     GtkWidget *msg = gtk_message_dialog_new(parent, GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", text);
+    gtk_dialog_set_default_response(GTK_DIALOG(msg), GTK_RESPONSE_CLOSE);
     gtk_dialog_run(GTK_DIALOG(msg));
     gtk_widget_destroy(msg);
 }
@@ -60,6 +61,9 @@ static void login_clicked(GtkButton *button, gpointer data)
     gtk_entry_set_placeholder_text(GTK_ENTRY(user), "Username or email");
     gtk_entry_set_placeholder_text(GTK_ENTRY(pass), "Password");
     gtk_entry_set_visibility(GTK_ENTRY(pass), FALSE);
+    gtk_entry_set_activates_default(GTK_ENTRY(user), TRUE);
+    gtk_entry_set_activates_default(GTK_ENTRY(pass), TRUE);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), saved ? 3 : 2);
     gtk_container_add(GTK_CONTAINER(box), user);
     gtk_container_add(GTK_CONTAINER(box), pass);
     gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), 1, saved != NULL);
@@ -81,6 +85,7 @@ static void login_clicked(GtkButton *button, gpointer data)
     if (action == 1) {
         GtkWidget *confirm = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_DESTROY_WITH_PARENT,
             GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO, "Delete the saved login for %s?", origin);
+        gtk_dialog_set_default_response(GTK_DIALOG(confirm), GTK_RESPONSE_NO);
         int answer = gtk_dialog_run(GTK_DIALOG(confirm));
         gtk_widget_destroy(confirm);
         if (answer == GTK_RESPONSE_YES)
