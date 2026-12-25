@@ -486,6 +486,21 @@ locationCb_activate(GtkEntry *location, gpointer user_data)
 }
 
 static gboolean
+is_bookmarked_url(const gchar *url)
+{
+	if(!bookmarks_completion_model || !url) return FALSE;
+	GtkTreeIter iter;
+	for(gboolean valid = gtk_tree_model_get_iter_first(bookmarks_completion_model, &iter); valid;
+	    valid = gtk_tree_model_iter_next(bookmarks_completion_model, &iter))
+	{
+		g_autofree gchar *bookmark_url = NULL;
+		gtk_tree_model_get(bookmarks_completion_model, &iter, 0, &bookmark_url, -1);
+		if(g_strcmp0(bookmark_url, url) == 0) return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean
 locationCb_match_selected(GtkEntryCompletion *completion, GtkTreeModel *model,
                           GtkTreeIter *row, gpointer user_data)
 {
@@ -493,6 +508,13 @@ locationCb_match_selected(GtkEntryCompletion *completion, GtkTreeModel *model,
 	g_autofree gchar *url = NULL;
 	gtk_tree_model_get(model, row, 0, &url, -1);
 	if(!url) return FALSE;
+	struct Client *browser = user_data;
+	if(is_bookmarked_url(url))
+	{
+		badwolf_new_tab(
+		    GTK_NOTEBOOK(browser->window->notebook), new_browser(browser->window, url, NULL), TRUE);
+		return TRUE;
+	}
 	gtk_entry_set_text(entry, url);
 	return locationCb_activate(entry, user_data);
 }
