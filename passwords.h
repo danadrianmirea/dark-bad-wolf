@@ -11,6 +11,9 @@ static const SecretSchema autofill_schema = {
                    {"path", SECRET_SCHEMA_ATTRIBUTE_STRING}, {NULL, 0}}
 };
 
+/* The path attribute stays in the schema for existing keyring entries. */
+#define AUTOFILL_SITE_SCOPE "/"
+
 static void login_notice(GtkWindow *parent, const char *text)
 {
     GtkWidget *msg = gtk_message_dialog_new(parent, GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -97,14 +100,11 @@ static void login_clicked(GtkButton *button, gpointer data)
         if (answer == GTK_RESPONSE_YES)
             secret_password_clear_sync(&login_schema, NULL, &err, "origin", origin, NULL);
     } else if (action == 4) {
-        g_autoptr(GUri) current = g_uri_parse(uri, G_URI_FLAGS_ENCODED, NULL);
-        const char *path = current ? g_uri_get_path(current) : NULL;
         GtkWidget *confirm = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_DESTROY_WITH_PARENT,
-            GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO, "Forget saved form data for this page?");
+            GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO, "Forget saved form data for this site?");
         gtk_dialog_set_default_response(GTK_DIALOG(confirm), GTK_RESPONSE_NO);
         if (gtk_dialog_run(GTK_DIALOG(confirm)) == GTK_RESPONSE_YES)
-            secret_password_clear_sync(&autofill_schema, NULL, &err, "origin", origin,
-                                       "path", path && *path ? path : "/", NULL);
+            secret_password_clear_sync(&autofill_schema, NULL, &err, "origin", origin, NULL);
         gtk_widget_destroy(confirm);
     } else if ((action == 2 || action == 3) && !*p) {
         login_notice(parent, "Password is empty. Nothing was saved or filled.");
@@ -145,6 +145,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AutofillSecret, secret_password_free)
 struct AutofillView {
     WebKitUserContentManager *manager;
     char *channel;
+    char *identifier;
     char *token;
     char *origin;
     char *path;
@@ -152,7 +153,6 @@ struct AutofillView {
 
 struct AutofillSave {
     char *origin;
-    char *path;
     char *value;
 };
 
@@ -161,34 +161,52 @@ static void autofill_save_free(gpointer data, GClosure *closure)
     (void)closure;
     struct AutofillSave *save = data;
     g_free(save->origin);
-    g_free(save->path);
     secret_password_free(save->value);
     g_free(save);
 }
 
-static void autofill_saved(GObject *source, GAsyncResult *result, gpointer data)
+static gboolean autofill_store_fields(const char *origin, GVariant *updates, GError **error)
 {
-    (void)source;
-    GWeakRef *parent_ref = data;
-    g_autoptr(GtkWindow) parent = g_weak_ref_get(parent_ref);
-    g_weak_ref_clear(parent_ref);
-    g_free(parent_ref);
-    g_autoptr(GError) error = NULL;
-    if (!secret_password_store_finish(result, &error) && parent &&
-        !gtk_widget_in_destruction(GTK_WIDGET(parent)))
-        login_notice(parent, error->message);
+    g_autoptr(AutofillSecret) old = secret_password_lookup_sync(&autofill_schema, NULL, error,
+        "origin", origin, "path", AUTOFILL_SITE_SCOPE, NULL);
+    if (*error) return FALSE;
+    g_autoptr(GVariant) saved = old ?
+        g_variant_parse(G_VARIANT_TYPE("a{ss}"), old, NULL, NULL, error) : NULL;
+    if (*error) return FALSE;
+    GVariantBuilder merged;
+    g_variant_builder_init(&merged, G_VARIANT_TYPE("a{ss}"));
+    GVariantIter iter;
+    const char *key, *value, *replacement;
+    gboolean changed = FALSE;
+    if (saved) {
+        g_variant_iter_init(&iter, saved);
+        while (g_variant_iter_next(&iter, "{&s&s}", &key, &value))
+            if (!g_variant_lookup(updates, key, "&s", &replacement))
+                g_variant_builder_add(&merged, "{ss}", key, value);
+    }
+    g_variant_iter_init(&iter, updates);
+    while (g_variant_iter_next(&iter, "{&s&s}", &key, &value)) {
+        const char *previous = NULL;
+        if (!saved || !g_variant_lookup(saved, key, "&s", &previous) || strcmp(value, previous) != 0)
+            changed = TRUE;
+        g_variant_builder_add(&merged, "{ss}", key, value);
+    }
+    g_autoptr(GVariant) fields = g_variant_ref_sink(g_variant_builder_end(&merged));
+    if (!changed) return TRUE;
+    g_autofree char *label = g_strconcat("BadWolf form — ", origin, NULL);
+    g_autoptr(AutofillSecret) text = g_variant_print(fields, FALSE);
+    return secret_password_store_sync(&autofill_schema, SECRET_COLLECTION_DEFAULT, label,
+        text, NULL, error, "origin", origin, "path", AUTOFILL_SITE_SCOPE, NULL);
 }
 
 static void autofill_save_response(GtkDialog *dialog, gint response, gpointer data)
 {
     struct AutofillSave *save = data;
     if (response == GTK_RESPONSE_ACCEPT) {
-        g_autofree char *label = g_strconcat("BadWolf form — ", save->origin, NULL);
-        GWeakRef *parent = g_new0(GWeakRef, 1);
-        g_weak_ref_init(parent, gtk_window_get_transient_for(GTK_WINDOW(dialog)));
-        secret_password_store(&autofill_schema, SECRET_COLLECTION_DEFAULT, label,
-            save->value, NULL, autofill_saved, parent,
-            "origin", save->origin, "path", save->path, NULL);
+        g_autoptr(GError) error = NULL;
+        g_autoptr(GVariant) fields = g_variant_parse(G_VARIANT_TYPE("a{ss}"), save->value, NULL, NULL, &error);
+        if (!fields || !autofill_store_fields(save->origin, fields, &error))
+            login_notice(GTK_WINDOW(dialog), error ? error->message : "Could not save form data.");
     }
     gtk_widget_destroy(GTK_WIDGET(dialog));
 }
@@ -205,6 +223,23 @@ static void autofill_message(WebKitUserContentManager *manager, WebKitJavascript
     if (!jsc_value_is_string(token)) return;
     g_autofree char *received = jsc_value_to_string(token);
     if (g_strcmp0(state->token, received) != 0) return;
+    gboolean google = g_strcmp0(state->origin, "https://accounts.google.com") == 0;
+    g_autoptr(JSCValue) identifier = jsc_value_object_get_property(message, "identifier");
+    if (jsc_value_is_string(identifier)) {
+        g_autofree char *value = jsc_value_to_string(identifier);
+        if (value && *value && strlen(value) <= 1024) {
+            g_free(state->identifier);
+            state->identifier = g_strdup(value);
+            GVariantBuilder fields;
+            g_variant_builder_init(&fields, G_VARIANT_TYPE("a{ss}"));
+            g_variant_builder_add(&fields, "{ss}", google ? "google-last-user" : "site-last-user", value);
+            g_autoptr(GVariant) update = g_variant_ref_sink(g_variant_builder_end(&fields));
+            g_autoptr(GError) error = NULL;
+            if (!autofill_store_fields(state->origin, update, &error))
+                g_warning("Could not remember the username: %s", error ? error->message : "keyring unavailable");
+        }
+        return;
+    }
     g_autoptr(JSCValue) values = jsc_value_object_get_property(message, "values");
     if (!jsc_value_is_object(values)) return;
     g_auto(GStrv) keys = jsc_value_object_enumerate_properties(values);
@@ -223,12 +258,11 @@ static void autofill_message(WebKitUserContentManager *manager, WebKitJavascript
     if (!GTK_IS_WINDOW(top) || !gtk_widget_get_mapped(GTK_WIDGET(view))) return;
     struct AutofillSave *save = g_new0(struct AutofillSave, 1);
     save->origin = g_strdup(state->origin);
-    save->path = g_strdup(state->path);
     save->value = g_variant_print(submitted, FALSE);
     GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(top), GTK_DIALOG_DESTROY_WITH_PARENT,
         GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Save form data for %s?", save->origin);
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
-        "The desktop keyring will store the submitted values for automatic filling on this page.");
+        "The desktop keyring will store the submitted values for automatic filling on matching forms on this site.");
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Not Now", GTK_RESPONSE_CANCEL,
                            "_Save", GTK_RESPONSE_ACCEPT, NULL);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
@@ -252,6 +286,11 @@ static void autofill_lookup_finished(GObject *source, GAsyncResult *result, gpoi
     }
     g_autoptr(GVariant) saved = serialized ?
         g_variant_parse(G_VARIANT_TYPE("a{ss}"), serialized, NULL, NULL, NULL) : NULL;
+    g_autoptr(AutofillSecret) page_text = strcmp(state->path, AUTOFILL_SITE_SCOPE) != 0 ?
+        secret_password_lookup_sync(&autofill_schema, NULL, NULL,
+            "origin", state->origin, "path", state->path, NULL) : NULL;
+    g_autoptr(GVariant) page_fields = page_text ?
+        g_variant_parse(G_VARIANT_TYPE("a{ss}"), page_text, NULL, NULL, NULL) : NULL;
     g_autoptr(AutofillSecret) legacy = secret_password_lookup_sync(&login_schema, NULL, NULL,
                                                          "origin", state->origin, NULL);
     g_autoptr(GVariant) pair = legacy ?
@@ -269,11 +308,21 @@ static void autofill_lookup_finished(GObject *source, GAsyncResult *result, gpoi
     g_variant_builder_add(&args, "{sv}", "path", g_variant_new_string(state->path));
     g_variant_builder_add(&args, "{sv}", "token", g_variant_new_string(token));
     g_variant_builder_add(&args, "{sv}", "channel", g_variant_new_string(state->channel));
+    g_variant_builder_add(&args, "{sv}", "pendingIdentifier",
+                          g_variant_new_string(state->identifier ? state->identifier : ""));
     g_variant_builder_add(&args, "{sv}", "legacyUser", g_variant_new_string(user));
     g_variant_builder_add(&args, "{sv}", "legacyPass", g_variant_new_string(pass));
     /* WebKit passes a{sv} dictionaries to JavaScript as objects. */
     GVariantBuilder values;
     g_variant_builder_init(&values, G_VARIANT_TYPE_VARDICT);
+    if (page_fields) {
+        GVariantIter iter;
+        const char *key, *value, *existing;
+        g_variant_iter_init(&iter, page_fields);
+        while (g_variant_iter_next(&iter, "{&s&s}", &key, &value))
+            if (!saved || !g_variant_lookup(saved, key, "&s", &existing))
+                g_variant_builder_add(&values, "{sv}", key, g_variant_new_string(value));
+    }
     if (saved) {
         GVariantIter iter;
         const char *key, *value;
@@ -306,13 +355,15 @@ static void autofill_load_changed(WebKitWebView *view, WebKitLoadEvent event, gp
     if (!state->origin) return;
     g_free(state->path);
     const gchar *path = g_uri_get_path(parsed);
-    state->path = g_strdup(path && *path ? path : "/");
+    state->path = g_strdup(path && *path ? path : AUTOFILL_SITE_SCOPE);
+    if (g_strcmp0(state->origin, "https://accounts.google.com") != 0)
+        g_clear_pointer(&state->identifier, g_free);
     g_free(state->token);
     state->token = g_uuid_string_random();
     GTask *task = g_task_new(view, NULL, NULL, NULL);
     g_task_set_task_data(task, g_strdup(state->token), g_free);
     secret_password_lookup(&autofill_schema, NULL, autofill_lookup_finished, task,
-                           "origin", state->origin, "path", state->path, NULL);
+                           "origin", state->origin, "path", AUTOFILL_SITE_SCOPE, NULL);
 }
 
 static void autofill_view_free(gpointer data)
@@ -322,6 +373,7 @@ static void autofill_view_free(gpointer data)
         state->manager, state->channel, "badwolf-autofill");
     g_object_unref(state->manager);
     g_free(state->channel);
+    g_free(state->identifier);
     g_free(state->token);
     g_free(state->origin);
     g_free(state->path);

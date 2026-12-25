@@ -49,7 +49,8 @@ bookmarks_completion_setup(GtkEntryCompletion *location_completion, GtkTreeModel
 	gtk_entry_completion_set_match_func(location_completion, location_completion_matches, NULL, NULL);
 	/* Keep the typed text visible while moving through popup matches. */
 	gtk_entry_completion_set_inline_selection(location_completion, FALSE);
-	gtk_entry_completion_set_popup_set_width(location_completion, FALSE);
+	/* Use the address bar width rather than GTK’s ellipsis-sized minimum. */
+	gtk_entry_completion_set_popup_set_width(location_completion, TRUE);
 	GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(location_completion));
 	for(GList *cell = cells; cell; cell = cell->next)
 	{
