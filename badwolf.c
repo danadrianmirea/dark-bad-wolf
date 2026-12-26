@@ -834,6 +834,7 @@ create_browser(struct Window *window, const gchar *target_url, struct Client *ol
 	                   BADWOLF_TOOLBAR_PADDING);
 	GtkWidget *bookmark = bookmark_button_new(bookmarks_completion_model, GTK_WIDGET(browser->webView));
 	g_object_set_data(G_OBJECT(browser->box), "web-view", browser->webView);
+	g_object_set_data(G_OBJECT(browser->box), "location", browser->location);
 	g_object_set_data(G_OBJECT(browser->box), "bookmark-button", bookmark);
 	gtk_box_pack_start(GTK_BOX(browser->toolbar), bookmark, FALSE, FALSE, BADWOLF_TOOLBAR_PADDING);
 	GtkWidget *passwords = gtk_button_new_with_label("Passwords");
@@ -998,6 +999,17 @@ badwolf_new_tab(GtkNotebook *notebook, struct Client *browser, bool auto_switch)
 }
 
 static void
+focus_current_location(GtkNotebook *notebook)
+{
+	GtkWidget *page = gtk_notebook_get_nth_page(notebook, gtk_notebook_get_current_page(notebook));
+	if(!page) return;
+
+	GtkWidget *location = g_object_get_data(G_OBJECT(page), "location");
+	gtk_widget_grab_focus(location);
+	gtk_editable_select_region(GTK_EDITABLE(location), 0, -1);
+}
+
+static void
 new_tabCb_clicked(GtkButton *new_tab, gpointer user_data)
 {
 	(void)new_tab;
@@ -1005,10 +1017,7 @@ new_tabCb_clicked(GtkButton *new_tab, gpointer user_data)
 	struct Client *browser = new_browser(window, NULL, NULL);
 
 	if(badwolf_new_tab(GTK_NOTEBOOK(window->notebook), browser, TRUE) == 0)
-	{
-		gtk_widget_grab_focus(browser->location);
-		gtk_editable_select_region(GTK_EDITABLE(browser->location), 0, -1);
-	}
+		focus_current_location(GTK_NOTEBOOK(window->notebook));
 }
 
 static GtkWidget *
@@ -1741,6 +1750,7 @@ main(int argc, char *argv[])
 	else
 		gtk_button_clicked(GTK_BUTTON(window->new_tab));
 
+	focus_current_location(GTK_NOTEBOOK(window->notebook));
 	gtk_main();
 
 	g_clear_object(&window->persistent_context);
